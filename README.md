@@ -15,12 +15,12 @@
 │   ├── cs-test.csv              # Conjunto de teste Kaggle (sem labels)
 │   └── Data Dictionary.xls      # Dicionário de variáveis
 ├── notebooks/
-│   ├── 01_gate_sanidade.ipynb   # EDA e checagem de sanidade do dataset
-│   └── 02_pipeline_completo.ipynb
+│   └── 01_eda.ipynb             # EDA aprofundado e auditoria do gate de sanidade
 ├── src/
 │   ├── __init__.py
 │   ├── main.py                  # Ponto de entrada — executa o pipeline completo
-│   ├── data.py                  # Carregamento e pré-processamento
+│   ├── data.py                  # Carregamento e interface de dados
+│   ├── sanitization.py          # Sanitização de dados e auditoria do gate de sanidade
 │   ├── models.py                # Definição dos modelos e pipelines
 │   ├── evaluate.py              # Métricas, curvas e calibração
 │   └── plots.py                 # Visualizações (curvas ROC, PDP, importâncias)
@@ -28,6 +28,7 @@
 ├── planejamento/
 │   ├── planejamento.md          # Planejamento detalhado do projeto
 │   └── projeto.txt              # Especificação original do projeto
+├── relatorio.md                 # Relatório técnico do projeto (MC846)
 ├── pyproject.toml               # Metadados e dependências (PEP 621)
 ├── uv.lock                      # Lockfile determinístico (gerado por uv)
 ├── .python-version              # Versão do Python fixada (3.12)
