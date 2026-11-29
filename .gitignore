@@ -1,11 +1,6 @@
 # Ambiente virtual uv
 .venv/
 
-# Dados brutos (arquivos grandes)
-data/*.csv
-data/*.xls
-data/*.xlsx
-
 # Outputs gerados pelo pipeline
 reports/
 
