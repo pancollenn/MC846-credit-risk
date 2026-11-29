@@ -1,101 +1,39 @@
-# MC846 — Predição de Risco de Crédito
+# MC846 · Predição de risco de crédito
 
-> **Projeto Final — Aprendizado de Máquina Supervisionado (MC846)**  
-> Dataset: [Give Me Some Credit](https://www.kaggle.com/competitions/GiveMeSomeCredit) (Kaggle)  
-> **Pergunta de pesquisa:** Dado o perfil financeiro e histórico de inadimplência de um tomador de crédito, qual a probabilidade de ele apresentar inadimplência grave (≥90 dias) nos próximos 2 anos?
+Projeto final de Aprendizado de Máquina Supervisionado na Unicamp. A tarefa estima a probabilidade de inadimplência grave nos próximos dois anos com os dados [Give Me Some Credit](https://www.kaggle.com/competitions/GiveMeSomeCredit/data).
 
----
+O estudo compara regressão logística regularizada, CART, MLP, Random Forest e LightGBM. A acurácia de 0,9361 da logística sem ajuste excede o teto literal de 0,92 do enunciado. O F1 é 0,2295 e a ROC-AUC é 0,8163. O relatório discute o impacto do desbalanceamento sobre a interpretação desse critério.
 
-## Estrutura do Repositório
+## Reprodução
 
-```
-.
-├── data/                        # Dados brutos (não versionados no git)
-│   ├── cs-training.csv          # Conjunto de treino com labels (150.000 obs.)
-│   ├── cs-test.csv              # Conjunto de teste Kaggle (sem labels)
-│   └── Data Dictionary.xls      # Dicionário de variáveis
-├── notebooks/
-│   └── 01_eda.ipynb             # EDA aprofundado e auditoria do gate de sanidade
-├── src/
-│   ├── __init__.py
-│   ├── main.py                  # Ponto de entrada — executa o pipeline completo
-│   ├── data.py                  # Carregamento e interface de dados
-│   ├── sanitization.py          # Sanitização de dados e auditoria do gate de sanidade
-│   ├── models.py                # Definição dos modelos e pipelines
-│   ├── evaluate.py              # Métricas, curvas e calibração
-│   └── plots.py                 # Visualizações (curvas ROC, PDP, importâncias)
-├── reports/                     # Figuras e tabelas geradas (saída do pipeline)
-├── planejamento/
-│   ├── planejamento.md          # Planejamento detalhado do projeto
-│   └── projeto.txt              # Especificação original do projeto
-├── relatorio.md                 # Relatório técnico do projeto (MC846)
-├── pyproject.toml               # Metadados e dependências (PEP 621)
-├── uv.lock                      # Lockfile determinístico (gerado por uv)
-├── .python-version              # Versão do Python fixada (3.12)
-└── README.md
+1. Obtenha o arquivo `cs-training.csv` da competição e coloque-o em `data/cs-training.csv`. O conjunto de teste oficial do Kaggle não é necessário. A partição de teste do estudo vem do CSV rotulado.
+2. Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/) e, a partir da raiz do repositório, execute:
+
+```sh
+uv sync --locked
+uv run --locked python src/main.py
 ```
 
----
+O SHA-256 da [cópia pública usada na revisão](https://github.com/wang-weishuai/GiveMeSomeCredit/blob/main/cs-training.csv) é `1bd46da486a5708c58c7b01a034fae2a13b327f6f7b62ea7ba4fe3b5824b24ac`. O arquivo de dados fica fora do controle de versão.
 
-## Reprodução do Ambiente
+Para rodar somente a auditoria e o baseline ou abrir o notebook de apoio:
 
-Este projeto utiliza [**uv**](https://docs.astral.sh/uv/) para gerenciamento de dependências e ambiente virtual, garantindo reprodutibilidade exata via lockfile determinístico.
-
-### Pré-requisitos
-
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) instalado (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
-
-### Passos
-
-```bash
-# 1. Clonar o repositório
-git clone <url-do-repositorio>
-cd mc846-credit-risk
-
-# 2. Sincronizar o ambiente com o lockfile determinístico
-uv sync
-
-# 3. Executar o pipeline principal de modelagem
-uv run python src/main.py
-
-# 4. (Opcional) Abrir os notebooks de análise
-uv run --with jupyter jupyter lab
+```sh
+uv run --locked python src/sanitization.py
+uv run --locked jupyter lab
 ```
 
-> **Nota:** Os arquivos de dados (`data/`) não estão versionados no git por serem grandes.  
-> Baixe `cs-training.csv` e `cs-test.csv` em [kaggle.com/competitions/GiveMeSomeCredit](https://www.kaggle.com/competitions/GiveMeSomeCredit) e coloque na pasta `data/`.
+## Fluxo e saídas
 
----
+O pipeline estratifica os dados em treino, validação e teste, com semente 42. O corte no percentil 99,9, a imputação e o escalonamento são ajustados dentro dos folds de treino. A busca usa ROC-AUC e o campeão é definido pela ROC-AUC na validação. Os tempos variam com a máquina.
 
-## Pipeline Principal (`src/main.py`)
+| Caminho | Conteúdo |
+|---|---|
+| `src/sanitization.py`, `src/data.py` | Sanidade, baseline, transformações e divisão |
+| `src/models.py`, `src/main.py` | Configurações de modelos e execução dos experimentos |
+| `src/evaluate.py`, `src/plots.py`, `src/sensitivity.py` | Métricas, bootstrap, visualizações e interpretabilidade |
+| `reports/01_*` | Auditoria e métricas do baseline |
+| `reports/02_*` | Comparação, configuração escolhida, custos, benchmark e intervalos |
+| `reports/05_*` | Curvas de sensibilidade, calibração, importâncias, coeficientes e PDPs |
 
-O pipeline executa, em ordem, as seguintes etapas com **seeds fixadas** (`random_state=42`):
-
-1. **Carregamento e sanidade** dos dados (`cs-training.csv`)
-2. **Pré-processamento:** imputação de missings, tratamento de outliers, escalonamento robusto
-3. **Split estratificado** treino/validação/teste (70/15/15)
-4. **Treinamento** de modelos base: Regressão Logística (L1/L2), CART, Random Forest, Gradient Boosting
-5. **Otimização de hiperparâmetros** via `RandomizedSearchCV` (5-fold estratificado)
-6. **Avaliação** no conjunto de teste: ROC-AUC, PR-AUC, curvas, calibração
-7. **Interpretabilidade:** MDI vs. MDA, PDPs dos atributos mais importantes
-8. **Exportação** de figuras e tabelas para `reports/`
-
-Todos os resultados, figuras e tabelas do relatório são 100% reproduzíveis a partir deste pipeline.
-
----
-
-## Dependências Principais
-
-| Pacote | Uso |
-|--------|-----|
-| `scikit-learn` | Modelos, pipelines, métricas, validação cruzada |
-| `xgboost` / `lightgbm` | Gradient Boosting com suporte nativo a missings |
-| `imbalanced-learn` | Estratégias para classes desbalanceadas |
-| `pandas` / `numpy` | Manipulação de dados |
-| `matplotlib` / `seaborn` | Visualizações |
-
----
-
-## Equipe
-
-- Projeto Final — MC846, Unicamp, 2026
+[Enunciado](planejamento/projeto.txt) · [Planejamento](planejamento/planejamento.md) · [Relatório editável](relatorio.md) · [PDF](output/pdf/relatorio-mc846.pdf)

@@ -9,7 +9,7 @@ Este script realiza:
      - N >= 1.000 observações (N = 150.000)
      - d >= 8 atributos informativos (d = 10)
      - Proibição de bases de brinquedo (não é Iris/Titanic/Boston/Wine)
-     - Não-trivialidade: ROC-AUC do baseline linear ingênuo <= 0.92
+     - Não-trivialidade: acurácia, F1 e ROC-AUC do baseline linear ingênuo <= 0.92
   3. Sanitização dos dados:
      - Sentinelas 96/98 nas colunas de atraso convertidas para NaN
      - Anomalia age == 0 convertida para NaN
@@ -32,9 +32,11 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.utils.validation import check_is_fitted
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -153,39 +155,30 @@ def inspect_dataset_sanity(df: pd.DataFrame) -> dict[str, Any]:
 # 3. Sanitização e Limpeza
 # ---------------------------------------------------------------------------
 
-def sanitize(
-    df: pd.DataFrame,
-    cap_outliers: bool = True,
-    percentile_cap: float = 0.999,
-) -> pd.DataFrame:
-    """Aplica as regras de sanitização justificadas no diagnóstico de sanidade.
-
-    Regras aplicadas:
-      1. Conversão dos códigos sentinela (96 e 98) nas 3 colunas de atraso em NaN.
-         Justificativa: 96/98 indicam códigos sentinela da operadora de crédito
-         (falta de informação ou restrição), não correspondendo a 96 atrasos reais.
-      2. Tratamento da anomalia age == 0 -> NaN.
-         Justificativa: Idade zero é impossível para tomador de crédito bancário.
-      3. Capping dos percentis extremos (99.9) em RevolvingUtilization e DebtRatio.
-         Justificativa: Valores absurdos (ex.: utilization > 50.000 ou DebtRatio > 300.000)
-         que distorcem estimadores numéricos e funções de perda.
-    """
+def sanitize(df: pd.DataFrame) -> pd.DataFrame:
+    """Aplica regras fixas, sem estimar parâmetros a partir da amostra."""
     clean_df = df.copy()
-
-    # 1. Sentinelas -> NaN
     for col in DELINQUENCY_COLS:
         clean_df.loc[clean_df[col].isin([96, 98]), col] = np.nan
-
-    # 2. Anomalia age == 0 -> NaN
     clean_df.loc[clean_df["age"] == 0, "age"] = np.nan
-
-    # 3. Capping de outliers extremos
-    if cap_outliers:
-        for col in OUTLIER_COLS:
-            threshold = clean_df[col].quantile(percentile_cap)
-            clean_df[col] = clean_df[col].clip(upper=threshold)
-
     return clean_df
+
+
+class QuantileCapper(TransformerMixin, BaseEstimator):
+    """Aprende os limites superiores e preserva as colunas do DataFrame."""
+
+    def __init__(self, quantile: float = 0.999):
+        self.quantile = quantile
+
+    def fit(self, X: pd.DataFrame, y=None):
+        self.limits_ = X.loc[:, OUTLIER_COLS].quantile(self.quantile)
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        check_is_fitted(self, "limits_")
+        transformed = X.copy()
+        transformed[OUTLIER_COLS] = X[OUTLIER_COLS].clip(upper=self.limits_, axis="columns")
+        return transformed
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +242,7 @@ def evaluate_naive_baseline(
       - StandardScaler fitado apenas no treino
       - LogisticRegression(random_state=seed, max_iter=1000)
 
-    Critério da disciplina: ROC-AUC <= 0.92 (garante não-trivialidade).
+    Verifica acurácia, F1 e ROC-AUC com o teto de 0,92 do enunciado.
     """
     X_train = train_df.drop(columns=[TARGET_COL])
     y_train = train_df[TARGET_COL]
@@ -262,6 +255,7 @@ def evaluate_naive_baseline(
 
     pipeline = Pipeline(
         [
+            ("cap", QuantileCapper()),
             ("imputer", SimpleImputer(strategy="median")),
             ("scaler", StandardScaler()),
             ("classifier", LogisticRegression(random_state=random_state, max_iter=1000)),
@@ -270,7 +264,7 @@ def evaluate_naive_baseline(
 
     # 5-fold cross-validation sobre o treino
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_state)
-    cv_scores = cross_val_score(pipeline, X_train, y_train, cv=cv, scoring="roc_auc", n_jobs=-1)
+    cv_scores = cross_val_score(pipeline, X_train, y_train, cv=cv, scoring="roc_auc", n_jobs=1)
 
     # Ajuste no treino e predição na validação e teste
     pipeline.fit(X_train, y_train)
@@ -286,6 +280,8 @@ def evaluate_naive_baseline(
         "cv_roc_auc_std": float(cv_scores.std()),
         "val_roc_auc": val_auc,
         "test_roc_auc": test_auc,
+        "test_accuracy": float(accuracy_score(y_test, test_preds >= 0.5)),
+        "test_f1": float(f1_score(y_test, test_preds >= 0.5, zero_division=0)),
     }
 
 
@@ -298,6 +294,21 @@ def format_sanity_report(
     baseline_metrics: dict[str, float],
 ) -> str:
     """Gera string formatada com auditoria completa do gate de sanidade."""
+    gate_metrics = {
+        "Acurácia": baseline_metrics["test_accuracy"],
+        "F1": baseline_metrics["test_f1"],
+        "ROC-AUC": baseline_metrics["test_roc_auc"],
+    }
+    gate_lines = [
+        f"  [{'OK' if value <= 0.92 else 'ACIMA DO LIMITE'}] {metric} de teste = {value:.4f}"
+        for metric, value in gate_metrics.items()
+    ]
+    gate_passed = (
+        sanity_stats["N"] >= 1000
+        and sanity_stats["d"] >= 8
+        and all(value <= 0.92 for value in gate_metrics.values())
+    )
+    verdict = "DENTRO DOS LIMITES" if gate_passed else "FORA DOS LIMITES DO ENUNCIADO"
     lines: list[str] = [
         "",
         "=" * 60,
@@ -306,10 +317,11 @@ def format_sanity_report(
         "=" * 60,
         "",
         "1. CRITÉRIOS DE NÃO-TRIVIALIDADE DA DISCIPLINA",
-        f"  [OK] Volume N >= 1.000 obs.     -> N = {sanity_stats['N']:,}",
-        f"  [OK] Dimensionalidade d >= 8    -> d = {sanity_stats['d']} atributos informativos",
+        f"  [{'OK' if sanity_stats['N'] >= 1000 else 'ABAIXO DO LIMITE'}] Volume N >= 1.000 obs.     -> N = {sanity_stats['N']:,}",
+        f"  [{'OK' if sanity_stats['d'] >= 8 else 'ABAIXO DO LIMITE'}] Dimensionalidade d >= 8    -> d = {sanity_stats['d']} atributos informativos",
         "  [OK] Proibição de Toy Datasets -> Base realista de finanças / crédito pessoal",
-        f"  [OK] Baseline Linear <= 0.92    -> ROC-AUC Teste = {baseline_metrics['test_roc_auc']:.4f} (<= 0.92)",
+        "  Baseline linear (limite de 0,92 por métrica):",
+        *gate_lines,
         "",
         "2. DISTRIBUIÇÃO DA VARIÁVEL ALVO (SeriousDlqin2yrs)",
         f"  Positivos (inadimplentes) : {sanity_stats['positives']:,} ({sanity_stats['positive_rate']*100:.2f}%)",
@@ -336,11 +348,11 @@ def format_sanity_report(
 
     lines.extend([
         "",
-        "5. DIAGNÓSTICO DE OUTLIERS EXTREMOS (CAPPING NO P99.9)",
+        "5. DIAGNÓSTICO DE OUTLIERS NA BASE BRUTA",
     ])
     for col, ostats in sanity_stats["outlier_stats"].items():
         lines.append(
-            f"  - {col:<36}: Mediana={ostats['p50']:.2f} | Max={ostats['max']:,.2f} | Cap(p99.9)={ostats['p99_9']:,.2f}"
+            f"  - {col:<36}: Mediana={ostats['p50']:.2f} | Max={ostats['max']:,.2f} | p99.9 descritivo={ostats['p99_9']:,.2f}"
         )
 
     lines.extend([
@@ -350,9 +362,7 @@ def format_sanity_report(
         f"  - Validação ROC-AUC            : {baseline_metrics['val_roc_auc']:.4f}",
         f"  - Teste Independente ROC-AUC   : {baseline_metrics['test_roc_auc']:.4f}",
         "",
-        "VEREDICTO FINAL: APROVADO NO GATE DE SANIDADE",
-        "  -> O dataset cumpre todos os requisitos formais de complexidade, não-trivialidade",
-        "     e rigor metodológico exigidos para o Projeto Final de MC846.",
+        f"VEREDITO DOS CRITÉRIOS QUANTITATIVOS: {verdict}",
         "=" * 60,
         "",
     ])
@@ -376,8 +386,8 @@ def run_sanitization(
     print(">>> 2/5 Inspecionando sanidade do dataset...")
     sanity_stats = inspect_dataset_sanity(df_raw)
 
-    print(">>> 3/5 Aplicando sanitização (sentinelas, anomalias e capping p99.9)...")
-    df_clean = sanitize(df_raw, cap_outliers=True, percentile_cap=0.999)
+    print(">>> 3/5 Aplicando regras fixas de sentinelas e idade...")
+    df_clean = sanitize(df_raw)
 
     print(">>> 4/5 Realizando particionamento estratificado (70/15/15)...")
     train_df, val_df, test_df = split_stratified(

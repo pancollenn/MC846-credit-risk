@@ -6,8 +6,9 @@ Fase 3: Formalismo Teórico e Hipóteses Prévias
 Famílias de Modelos Implementadas:
   1. Regressão Logística Regularizada (L1/L2)
   2. Árvore de Decisão CART (com poda por complexidade de custo)
-  3. Random Forest (Bagging de árvores profundas com subamostragem de atributos)
-  4. Gradient Tree Boosting (LightGBM e XGBoost)
+  3. MLP com ativação ReLU
+  4. Random Forest (Bagging de árvores profundas com subamostragem de atributos)
+  5. Gradient Tree Boosting (LightGBM e XGBoost)
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import RobustScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
@@ -22,7 +24,7 @@ from sklearn.ensemble import RandomForestClassifier
 import lightgbm as lgb
 import xgboost as xgb
 
-RANDOM_STATE: int = 42
+from .sanitization import OUTLIER_COLS, QuantileCapper, RANDOM_STATE
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +68,7 @@ def build_logistic_regression_pipeline(
 
     return Pipeline(
         [
+            ("cap", QuantileCapper()),
             ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
             ("scaler", scaler),
             ("classifier", LogisticRegression(**classifier_kwargs)),
@@ -76,6 +79,27 @@ def build_logistic_regression_pipeline(
 # ---------------------------------------------------------------------------
 # 2. Árvore de Decisão CART (Classificação)
 # ---------------------------------------------------------------------------
+
+def build_mlp_pipeline() -> Pipeline:
+    """MLP ReLU com perda logística e regularização L2."""
+    return Pipeline(
+        [
+            ("cap", QuantileCapper()),
+            ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
+            ("scaler", StandardScaler()),
+            (
+                "classifier",
+                MLPClassifier(
+                    hidden_layer_sizes=(32,),
+                    alpha=0.001,
+                    batch_size=512,
+                    max_iter=100,
+                    random_state=RANDOM_STATE,
+                ),
+            ),
+        ]
+    )
+
 
 def build_cart_pipeline(
     criterion: Literal["gini", "entropy", "log_loss"] = "gini",
@@ -96,6 +120,7 @@ def build_cart_pipeline(
     """
     return Pipeline(
         [
+            ("cap", QuantileCapper()),
             ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
             (
                 "classifier",
@@ -124,7 +149,7 @@ def build_random_forest_pipeline(
     min_samples_leaf: int = 10,
     max_features: Literal["sqrt", "log2"] | float = "sqrt",
     random_state: int = RANDOM_STATE,
-    n_jobs: int = -1,
+    n_jobs: int = 4,
 ) -> Pipeline:
     """Constrói pipeline de Random Forest.
 
@@ -136,6 +161,7 @@ def build_random_forest_pipeline(
     """
     return Pipeline(
         [
+            ("cap", QuantileCapper()),
             ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
             (
                 "classifier",
@@ -169,7 +195,7 @@ def build_gradient_boosting_pipeline(
     reg_alpha: float = 0.1,
     reg_lambda: float = 1.0,
     random_state: int = RANDOM_STATE,
-    n_jobs: int = -1,
+    n_jobs: int = 4,
 ) -> Pipeline:
     """Constrói pipeline de Gradient Tree Boosting.
 
@@ -194,6 +220,8 @@ def build_gradient_boosting_pipeline(
             reg_lambda=reg_lambda,
             random_state=random_state,
             n_jobs=n_jobs,
+            deterministic=True,
+            force_col_wise=True,
             verbose=-1,
         )
     else:
@@ -212,8 +240,8 @@ def build_gradient_boosting_pipeline(
 
     return Pipeline(
         [
-            # LightGBM/XGBoost possuem suporte nativo a NaN, mas SimpleImputer garante consistência
-            ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
+            ("cap", QuantileCapper()),
+            ("imputer", SimpleImputer(strategy="median", add_indicator=True).set_output(transform="pandas")),
             ("classifier", classifier),
         ]
     )
@@ -228,6 +256,10 @@ PARAM_GRIDS: dict[str, dict[str, list[Any]]] = {
         "classifier__C": [0.001, 0.01, 0.1, 1.0, 10.0],
         "classifier__penalty": ["l2"],
         "classifier__solver": ["lbfgs"],
+    },
+    "mlp": {
+        "classifier__hidden_layer_sizes": [(16,), (32,), (32, 16)],
+        "classifier__alpha": [0.001, 0.01],
     },
     "decision_tree": {
         "classifier__criterion": ["gini", "entropy"],
@@ -259,6 +291,7 @@ PARAM_GRIDS: dict[str, dict[str, list[Any]]] = {
 MODEL_BUILDERS = {
     "logistic_regression": build_logistic_regression_pipeline,
     "decision_tree": build_cart_pipeline,
+    "mlp": build_mlp_pipeline,
     "random_forest": build_random_forest_pipeline,
     "gradient_boosting": build_gradient_boosting_pipeline,
 }
@@ -304,6 +337,7 @@ if __name__ == "__main__":
         columns=[f"feat_{i}" for i in range(10)],
     )
     # Insere missings e outliers propositalmente
+    X_dummy.rename(columns=dict(zip(X_dummy.columns[:2], OUTLIER_COLS)), inplace=True)
     X_dummy.iloc[0:15, 0] = np.nan
     X_dummy.iloc[15:30, 4] = 999.0
     y_dummy = np.random.binomial(1, 0.1, size=200)
@@ -317,4 +351,4 @@ if __name__ == "__main__":
         grid = get_param_grid(m_name)
         print(f"  -> Hiperparâmetros mapeados: {list(grid.keys())}")
 
-    print("\n✅ Todos os 4 pipelines foram instanciados, treinados e validados com sucesso!")
+    print("\n✅ Todos os pipelines foram instanciados, treinados e validados com sucesso!")

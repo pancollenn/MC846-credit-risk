@@ -20,6 +20,7 @@ import pandas as pd
 from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
+    confusion_matrix,
     f1_score,
     log_loss,
     precision_score,
@@ -69,14 +70,14 @@ def tune_model_hyperparameters(
     cv_splits: int = 5,
     random_state: int = RANDOM_STATE,
     n_jobs: int = 1,
-) -> tuple[Pipeline, dict[str, Any], float, float]:
+) -> tuple[Pipeline, dict[str, Any], float, float, float]:
     """Executa busca sistemática de hiperparâmetros via RandomizedSearchCV com 5-Fold Stratified.
 
     Utiliza n_jobs=1 no RandomizedSearchCV para evitar sobrecarga de threads aninhadas
     com os estimadores paralelos (RandomForest e LightGBM).
 
     Retorna:
-      (best_estimator, best_params, best_cv_roc_auc, search_duration_seconds)
+      (best_estimator, best_params, best_cv_roc_auc, search_duration_seconds, refit_seconds)
     """
     cv = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=random_state)
     
@@ -106,6 +107,7 @@ def tune_model_hyperparameters(
         search.best_params_,
         float(search.best_score_),
         float(duration),
+        float(search.refit_time_),
     )
 
 
@@ -118,7 +120,7 @@ def evaluate_fitted_model(
     X_test: pd.DataFrame | np.ndarray,
     y_test: pd.Series | np.ndarray,
     model_name: str = "Modelo",
-    bayes_threshold: float = 0.0909,
+    bayes_threshold: float = 1 / 11,
 ) -> dict[str, Any]:
     """Avalia o modelo ajustado nos splits de Treino, Validação e Teste.
 
@@ -136,17 +138,6 @@ def evaluate_fitted_model(
 
     overfit_gap = train_auc - val_auc
 
-    y_test_arr = np.asarray(y_test)
-    y_pred_bayes = (p_test >= bayes_threshold).astype(int)
-    recall_bayes = float(recall_score(y_test_arr, y_pred_bayes, zero_division=0))
-    prec_bayes = float(precision_score(y_test_arr, y_pred_bayes, zero_division=0))
-    f1_bayes = float(f1_score(y_test_arr, y_pred_bayes, zero_division=0))
-
-    y_pred_naive = (p_test >= 0.5).astype(int)
-    recall_naive = float(recall_score(y_test_arr, y_pred_naive, zero_division=0))
-    prec_naive = float(precision_score(y_test_arr, y_pred_naive, zero_division=0))
-    f1_naive = float(f1_score(y_test_arr, y_pred_naive, zero_division=0))
-
     return {
         "model_name": model_name,
         "train_roc_auc": train_auc,
@@ -155,12 +146,10 @@ def evaluate_fitted_model(
         "test_pr_auc": test_pr_auc,
         "test_brier_score": test_brier,
         "overfit_gap": overfit_gap,
-        "recall_bayes_opt": recall_bayes,
-        "precision_bayes_opt": prec_bayes,
-        "f1_bayes_opt": f1_bayes,
-        "recall_naive_05": recall_naive,
-        "precision_naive_05": prec_naive,
-        "f1_naive_05": f1_naive,
+        "decision": [
+            decision_at_threshold(y_test, p_test, threshold)
+            for threshold in (0.5, bayes_threshold)
+        ],
         "p_val": p_val,
         "p_test": p_test,
     }
@@ -178,9 +167,52 @@ def build_comparison_dataframe(evaluations: list[dict[str, Any]]) -> pd.DataFram
             "Teste PR-AUC": round(ev["test_pr_auc"], 4),
             "Brier Score": round(ev["test_brier_score"], 4),
             "Overfit Gap (Treino-Val)": round(ev["overfit_gap"], 4),
-            "Sensibilidade (τ* Bayes)": f"{ev['recall_bayes_opt']*100:.1f}%",
-            "Precisão (τ* Bayes)": f"{ev['precision_bayes_opt']*100:.1f}%",
-            "Sensibilidade (τ=0.50)": f"{ev['recall_naive_05']*100:.1f}%",
         })
     df = pd.DataFrame(rows)
-    return df.sort_values(by="Teste ROC-AUC", ascending=False).reset_index(drop=True)
+    return df
+
+
+
+def decision_at_threshold(y_true, probabilities, threshold):
+    """Avalia a perda empírica sob custos FP=1, FN=10 e acertos=0."""
+    predicted = probabilities >= threshold
+    tn, fp, fn, tp = confusion_matrix(y_true, predicted, labels=[0, 1]).ravel()
+    return {
+        "threshold": threshold,
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+        "recall": recall_score(y_true, predicted, zero_division=0),
+        "precision": precision_score(y_true, predicted, zero_division=0),
+        "f1": f1_score(y_true, predicted, zero_division=0),
+        "cost_per_case": (fp + 10 * fn) / len(y_true),
+    }
+
+
+def bootstrap_comparison(evaluations, y_test, n_resamples=1000):
+    """IC percentis de ROC-AUC e diferenças, com reamostragem estratificada pareada."""
+    y = np.asarray(y_test)
+    groups = [np.flatnonzero(y == label) for label in (0, 1)]
+    rng = np.random.default_rng(RANDOM_STATE)
+    draws = np.empty((n_resamples, len(evaluations)))
+    for draw in draws:
+        indices = np.concatenate([rng.choice(group, len(group), replace=True) for group in groups])
+        for i, evaluation in enumerate(evaluations):
+            draw[i] = roc_auc_score(y[indices], evaluation["p_test"][indices])
+
+    labels = [ev["model_name"] for ev in evaluations]
+    points = [ev["test_roc_auc"] for ev in evaluations]
+    rows = []
+
+    def add_interval(label, point, distribution):
+        lower, upper = np.percentile(distribution, [2.5, 97.5])
+        rows.append({"comparação": label, "estimativa": point, "ic95_inf": lower, "ic95_sup": upper})
+
+    for i, label in enumerate(labels):
+        add_interval(label, points[i], draws[:, i])
+    boosting = labels.index("Gradient Boosting (LightGBM)")
+    for comparator in ("Regressão Logística", "Random Forest"):
+        j = labels.index(comparator)
+        add_interval(f"LightGBM − {comparator}", points[boosting] - points[j], draws[:, boosting] - draws[:, j])
+    return pd.DataFrame(rows)

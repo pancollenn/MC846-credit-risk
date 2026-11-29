@@ -9,8 +9,6 @@ from __future__ import annotations
 import pandas as pd
 from src.sanitization import (
     DATA_PATH,
-    DELINQUENCY_COLS,
-    OUTLIER_COLS,
     RANDOM_STATE,
     TARGET_COL,
     inspect_dataset_sanity,
@@ -31,8 +29,8 @@ def sanity_report(df: pd.DataFrame) -> dict:
 
 
 def clean(df: pd.DataFrame) -> pd.DataFrame:
-    """Aplica regras de sanitização (sentinelas 96/98 -> NaN, age=0 -> NaN, capping p99.9)."""
-    return sanitize(df, cap_outliers=True, percentile_cap=0.999)
+    """Aplica regras de sanitização (sentinelas 96/98 -> NaN, age=0 -> NaN)."""
+    return sanitize(df)
 
 
 def split(

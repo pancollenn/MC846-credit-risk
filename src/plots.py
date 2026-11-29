@@ -21,6 +21,7 @@ plt.rcParams["axes.edgecolor"] = "#cccccc"
 
 PALETTE = {
     "Regressão Logística": "#2b5c8f",
+    "Rede neural MLP": "#8b55a5",
     "Árvore CART": "#ff7f00",
     "Random Forest": "#4daf4a",
     "Gradient Boosting (LightGBM)": "#e41a1c",
@@ -132,7 +133,7 @@ def plot_bias_variance_bars(
     rects3 = ax.bar(x + width, test_scores, width, label="Teste ROC-AUC", color="#f46d43")
 
     ax.set_ylabel("ROC-AUC", fontsize=11)
-    ax.set_title("Diagnóstico de Viés-Variância: Desempenho em Treino vs. Validação vs. Teste", fontsize=12, fontweight="bold", pad=12)
+    ax.set_title("Desempenho em treino, validação e teste", fontsize=12, fontweight="bold", pad=12)
     ax.set_xticks(x)
     ax.set_xticklabels(models, fontsize=10)
     ax.set_ylim([0.65, 1.0])
