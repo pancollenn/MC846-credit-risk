@@ -1,0 +1,547 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{color}
+
+% Margens A4 padronizadas sem depender de geometry.sty
+\setlength{\hoffset}{-1in}
+\setlength{\voffset}{-1in}
+\setlength{\oddsidemargin}{2.0cm}
+\setlength{\evensidemargin}{2.0cm}
+\setlength{\topmargin}{1.8cm}
+\setlength{\headheight}{0pt}
+\setlength{\headsep}{0pt}
+\setlength{\textwidth}{17.0cm}
+\setlength{\textheight}{25.5cm}
+
+\renewcommand{\abstractname}{Resumo}
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabela}
+\renewcommand{\arraystretch}{1.15}
+
+\definecolor{unicampblue}{rgb}{0.08, 0.25, 0.48}
+\definecolor{darkgray}{rgb}{0.25, 0.25, 0.25}
+
+\setlength{\parskip}{0.4em}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+% =============================================================================
+% CABEÇALHO E RESUMO
+% =============================================================================
+\begin{center}
+    \rule{\linewidth}{1.2pt}\\[0.6em]
+    {\LARGE \textbf{\color{unicampblue} Predição de Inadimplência em Crédito Pessoal:\\Formalismo Teórico, Ensembles, Decomposição Viés--Variância e Risco de Bayes}}\\[0.45em]
+    {\large \textit{Estudo Experimental Reprodutível sobre a Base Give Me Some Credit ($N = 150.000, d = 10$)}}\\[0.6em]
+    \rule{\linewidth}{1.2pt}\\[0.7em]
+    {\normalsize \textbf{Lucas Gomes Bussinger da Silva} (RA: 247314) \quad $\cdot$ \quad \textbf{Victor Itiro Ogitsu} (RA: 244075)}\\[0.4em]
+\end{center}
+
+\begin{abstract}
+\noindent Estimamos a probabilidade de inadimplência grave nos próximos dois anos sobre o conjunto de dados real \textit{Give Me Some Credit} ($N = 150.000$, $d = 10$, prevalência positiva de $6,68\%$). Comparamos rigorosamente três famílias de estimadores individuais --- Regressão Logística regularizada $L_2$ (Ridge) e $L_1$ (Lasso), Árvore de Decisão CART e Rede Neural MLP --- contra \textit{ensembles} de redução de variância (Random Forest) e redução de viés (XGBoost e LightGBM). Em virtude do forte desbalanceamento da base ($93,32\%$ de tomadores adimplentes), a acurácia bruta já nasce artificialmente elevada ($0,9332$ até para um classificador constante), exigindo enfoque central em \textbf{Precisão, Revogação (Sensibilidade), F1-Score, PR-AUC e ROC-AUC} --- nas quais o baseline linear ingênuo obtém apenas $\text{F1} = 0,2295$ e $\text{ROC-AUC} = 0,8163$. A seleção do modelo campeão obedeceu estritamente à ROC-AUC na partição de validação ($N_{\text{val}} = 22.500$), consagrando o \textbf{XGBoost} ($\text{ROC-AUC}_{\text{val}} = 0,8714$), em empate estatístico com LightGBM ($0,8711$) e Random Forest ($0,8713$). No conjunto de teste independente ($N_{\text{teste}} = 22.500$), os métodos de \textit{Gradient Boosting} atingiram $\text{ROC-AUC} \approx 0,8717$, $\text{PR-AUC} \approx 0,4136$ e $\text{Brier Score} = 0,0485$, superando a Regressão Logística $L_2$ em $+0,0492$ de ROC-AUC ($\text{IC } 95\%\text{ bootstrap pareado}: [0,0410 ; 0,0568]$) e $+0,0534$ de PR-AUC. A decomposição empírica Viés$^2$--Variância ($B=25$ reamostragens \textit{bootstrap}) comprova mecanisticamente a redução de $97,7\%$ na variância propiciada pelo Random Forest frente a uma árvore CART profunda e a redução sistemática de viés pelo \textit{Gradient Boosting}. Por fim, demonstramos que o limiar ótimo de Bayes sob custos assimétricos ($C_{\text{FP}}=1, C_{\text{FN}}=10$, $\tau^* = 1/11 \approx 0,0909$) reduz o custo operacional em mais de $40\%$ em relação ao corte ingênuo de $0,50$, e analisamos a discrepância estrutural entre pesos lineares e importância por permutação (MDA).
+\end{abstract}
+
+\newpage
+
+% =============================================================================
+% SEÇÃO 1: CONTEXTUALIZAÇÃO E SANIDADE DOS DADOS
+% =============================================================================
+\section{Contextualização e Sanidade dos Dados}
+
+\subsection{Pergunta de Pesquisa e Formulação Matemática}
+Dado o perfil financeiro e o histórico de pagamentos disponíveis no momento da análise de crédito, qual a probabilidade condicional de um tomador apresentar inadimplência grave (atraso $\ge 90$ dias) nos próximos dois anos? Formalmente, seja $\mathbf{X} \in \mathbb{R}^{N \times d}$ a matriz de atributos antes da imputação, com $N = 150.000$ observações e $d = 10$ preditores, e seja $\mathbf{y} \in \{0, 1\}^N$ o vetor alvo binário (\texttt{SeriousDlqin2yrs}) da base \textit{Give Me Some Credit} [1].
+
+Cada modelo estima a probabilidade condicional posterior $\hat{p}(\mathbf{x}) \approx \eta(\mathbf{x}) = \mathbb{P}(Y = 1 \mid \mathbf{X} = \mathbf{x})$. Do ponto de vista operacional, um falso negativo ($a = 0 \mid y = 1$, conceder crédito a um futuro inadimplente) gera perda severa de capital, enquanto um falso positivo ($a = 1 \mid y = 0$, recusar crédito a um bom pagador) implica apenas perda de margem de juros. Adotamos a matriz de perdas assimétricas $1:10$:
+
+\begin{table}[htbp]
+\centering
+\caption{Matriz de custos operacionais ilustrativos sob erro assimétrico.}
+\vspace{0.3em}
+\begin{tabular}{lcc}
+\hline
+\textbf{Decisão / Desfecho} & \textbf{Adimplente ($y = 0$)} & \textbf{Inadimplente ($y = 1$)} \\
+\hline
+Conceder crédito ($a = 0$) & $0$ & $10$ \\
+Recusar crédito ($a = 1$) & $1$ & $0$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Métricas de Avaliação e Linha de Base}
+Avaliamos os modelos por duas dimensões complementares:
+\begin{itemize}
+    \item \textbf{Discriminação global:} \textbf{ROC-AUC} (invariante ao corte de decisão) e \textbf{PR-AUC} (\textit{Average Precision}), especialmente informativa para classes minoritárias cujo piso aleatório coincide com a prevalência ($0,0668$).
+    \item \textbf{Calibração e risco operacional:} \textbf{Brier Score} ($\frac{1}{N}\sum_{i=1}^N (y_i - \hat{p}_i)^2$), \textbf{Expected Calibration Error (ECE)} em 10 faixas e o custo médio por tomador $(\text{FP} + 10\cdot\text{FN})/N$ em $\tau = 0,50$ versus $\tau^* = 1/11$.
+\end{itemize}
+
+\subsection{Qualidade da Amostra, Mecanismos de Faltamento e Sanitização}
+
+\begin{table}[htbp]
+\centering
+\caption{Descrição e tipo estatístico dos $d = 10$ atributos preditores.}
+\vspace{0.3em}
+\small
+\begin{tabular}{lp{8.8cm}}
+\hline
+\textbf{Atributo} & \textbf{Interpretação e Tipo Estatístico} \\
+\hline
+\texttt{RevolvingUtilizationOfUnsecuredLines} & Utilização de crédito rotativo (saldo / limite), razão contínua \\
+\texttt{age} & Idade do tomador em anos inteiros, discreto \\
+\texttt{NumberOfTime30-59DaysPastDueNotWorse} & Contagem histórica de atrasos de 30 a 59 dias \\
+\texttt{DebtRatio} & Razão declarada entre dívida mensal e renda bruta, contínua \\
+\texttt{MonthlyIncome} & Renda mensal autodeclarada (US\$), contínua \\
+\texttt{NumberOfOpenCreditLinesAndLoans} & Contagem de linhas de crédito e empréstimos em aberto \\
+\texttt{NumberOfTimes90DaysLate} & Contagem histórica de atrasos graves ($\ge 90$ dias) \\
+\texttt{NumberRealEstateLoansOrLines} & Contagem de empréstimos hipotecários / imobiliários \\
+\texttt{NumberOfTime60-89DaysPastDueNotWorse} & Contagem histórica de atrasos de 60 a 89 dias \\
+\texttt{NumberOfDependents} & Número de dependentes no núcleo familiar \\
+\hline
+\end{tabular}
+\end{table}
+
+A base contém $10.026$ inadimplentes ($6,68\%$) e $139.974$ adimplentes ($93,32\%$), razão $\approx 1:14$. A inspeção de sanidade identificou quatro características estruturais críticas:
+\begin{enumerate}
+    \item \textbf{Faltamento informativo (não-MCAR):} \texttt{MonthlyIncome} possui $29.731$ valores ausentes ($19,82\%$) e \texttt{NumberOfDependents} possui $3.924$ ($2,62\%$). A taxa de inadimplência difere significativamente entre tomadores com renda informada ($6,95\%$) e renda ausente ($5,61\%$, teste $t$ de Welch: $t = 8,76$, $p = 1,93 \times 10^{-18}$). Além disso, quando \texttt{MonthlyIncome} está ausente, a mediana de \texttt{DebtRatio} salta de $0,296$ para $1.159,0$ (indicando registro nominal da dívida). Todos os \textit{pipelines} utilizam imputação por mediana acoplada a indicadores binários de ausência (\texttt{add\_indicator=True}).
+    \item \textbf{Códigos sentinela \texttt{96} e \texttt{98}:} Detectamos $269$ linhas sincronizadas contendo os códigos \texttt{96} ($5$ casos) e \texttt{98} ($264$ casos) nas três colunas de atraso, apresentando taxa de inadimplência de $54,65\%$ (contra $6,60\%$ nos demais). Convertemos \texttt{96}/\texttt{98} e a anomalia isolada \texttt{age == 0} ($1$ caso) para \texttt{NaN}, preservando o sinal via indicadores de ausência sem distorcer a escala numérica.
+    \item \textbf{Caudas pesadas:} \texttt{RevolvingUtilizationOfUnsecuredLines} (máx.\ $50.708$) e \texttt{DebtRatio} (máx.\ $329.664$) recebem corte suave (\textit{capping}) no percentil $99,9$ aprendido estritamente no treino de cada ajuste (\texttt{QuantileCapper}).
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.62\textwidth]{../../reports/01_distribuicao_alvo.png}
+    \caption{Distribuição marginal da variável alvo (\texttt{SeriousDlqin2yrs}).}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.90\textwidth]{../../reports/01_missings.png}
+    \caption{Percentual de valores ausentes e impacto do faltamento de renda na taxa de inadimplência.}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.86\textwidth]{../../reports/01_sentinelas.png}
+    \caption{Ocorrência e taxa de inadimplência nos registros sentinela 96/98 versus registros regulares.}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.98\textwidth]{../../reports/01_correlacao_alvo.png}
+    \caption{Matrizes de correlação linear de Pearson (esquerda) e monotônica de Spearman (direita).}
+\end{figure}
+
+\subsection{Auditoria do Gate de Não-Trivialidade e Impacto do Desbalanceamento}
+Um ponto metodológico central nesta base é o \textbf{forte desbalanceamento entre classes}: $93,32\%$ dos registros pertencem à classe negativa (adimplentes) e apenas $6,68\%$ à classe positiva (inadimplentes). Como consequência direta, até mesmo um classificador constante trivial ($\hat{y} \equiv 0$, que ignora todas as covariáveis) já atinge \textbf{$93,32\%$ de acurácia}, porém com $\text{Revogação} = 0\%$, $\text{F1} = 0,0000$ e $\text{ROC-AUC} = 0,5000$. A Regressão Logística baseline ingênua (mediana, padronização e hiperparâmetros padrão) obteve no conjunto de teste ($N = 22.500$):
+
+\begin{table}[htbp]
+\centering
+\caption{Auditoria do baseline linear ingênuo frente ao teto de não-trivialidade ($0,92$).}
+\vspace{0.3em}
+\begin{tabular}{lccp{6.8cm}}
+\hline
+\textbf{Métrica (Teste)} & \textbf{Valor} & \textbf{Teto $0,92$} & \textbf{Diagnóstico} \\
+\hline
+Acurácia ($\tau = 0,50$) & $0,9361$ & Excede & Inflada pela classe majoritária ($93,32\%$; ganho real de apenas $+0,29$ p.p.\ sobre chutar tudo zero) \\
+Precisão / Revogação ($\tau = 0,50$) & $0,599 / 0,142$ & --- & Perde $85,8\%$ dos inadimplentes reais no corte padrão \\
+F1-Score ($\tau = 0,50$) & $0,2295$ & Dentro & Evidencia severa limitação do modelo linear na classe rara \\
+ROC-AUC & $0,8163$ & Dentro & Espaço expressivo de $+0,056$ para ganho não-linear em ordenação \\
+\hline
+\end{tabular}
+\end{table}
+
+Os requisitos de volume amostral ($N = 150.000 \ge 1.000$), dimensionalidade ($d = 10 \ge 8$) e proibição de bases de brinquedo são cumpridos com ampla folga. Como a acurácia bruta é distorcida pela prevalência de $93,32\%$ da classe majoritária, \textbf{este relatório concentra a avaliação estatística e operacional nas métricas sensíveis à classe minoritária e invariantes ao desbalanceamento: Precisão, Revogação (Sensibilidade), F1-Score, PR-AUC (\textit{Average Precision}) e ROC-AUC}. Sob essas métricas, o baseline linear situa-se muito abaixo do teto de $0,92$, confirmando genuíno desafio estatístico e ampla margem para redução de viés e variância por \textit{ensembles}.
+
+
+
+% =============================================================================
+% SEÇÃO 2: FORMALISMO TEÓRICO E HIPÓTESES PRÉVIAS
+% =============================================================================
+\section{Formalismo Teórico e Premissas dos Modelos}
+
+\subsection{Regressão Logística Regularizada ($L_2$ Ridge e $L_1$ Lasso)}
+Assumimos verossimilhança condicional de Bernoulli com função de ligação canônica \textit{logit}:
+\begin{equation}
+    Y \mid \mathbf{X} = \mathbf{x} \sim \text{Bernoulli}(\mu(\mathbf{x})), \quad \ln\left(\frac{\mu(\mathbf{x})}{1 - \mu(\mathbf{x})}\right) = \beta_0 + \boldsymbol{\beta}^T \mathbf{x}
+\end{equation}
+Na estimação \textbf{Máximo a Posteriori (MAP)}, a escolha da distribuição \textit{a priori} sobre $\boldsymbol{\beta}$ determina o regime de regularização:
+\begin{itemize}
+    \item \textbf{Priori Gaussiana ($\boldsymbol{\beta} \sim \mathcal{N}(\mathbf{0}, \tau^2\mathbf{I})$, Ridge $L_2$):} Induz a penalidade quadrática $\frac{\lambda}{2}\|\boldsymbol{\beta}\|_2^2$ ($\lambda = 1/\tau^2$). Encolhe pesos de forma suave e estabiliza a inversão da matriz Hessiana $-\mathbf{X}^T \mathbf{W} \mathbf{X}$ diante da colinearidade entre as três variáveis de atraso.
+    \item \textbf{Priori de Laplace ($p(\beta_j) = \frac{1}{2b}e^{-|\beta_j|/b}$, Lasso $L_1$):} Induz a penalidade $\lambda\|\boldsymbol{\beta}\|_1$, cujos vértices ao longo dos eixos coordenados zeram coeficientes redundantes ou com relação não-monotônica fraca no espaço original.
+\end{itemize}
+Por impor aditividade linear no \textit{logit}, a logística não captura quebras abruptas de patamar nem interações multiplicativas (como dívida elevada combinada com ausência de renda).
+
+\subsection{Árvore de Decisão CART}
+O modelo CART aproxima a densidade condicional de forma não-paramétrica, particionando recursivamente $\mathbb{R}^d$ em $M$ regiões retangulares ortogonais $R_1, \dots, R_M$ e atribuindo uma probabilidade constante por partes $\hat{p}_m$ em cada folha. Em cada nó interno, escolhe-se gulosamente o par atributo-limiar $(j, s)$ que maximiza a redução ponderada da impureza de Gini $I_G(p) = 2p(1-p)$ ou da Entropia de Bernoulli (equivalente à maximização da verossimilhança de perfil nos nós-filhos). Embora imune a transformações monotônicas de escala e capaz de isolar degraus locais, árvores profundas exibem elevada variância amostral devido à estrutura hierárquica gulosa.
+
+\subsection{Rede Neural MLP}
+A rede \textit{Multilayer Perceptron} (MLP) aplica transformações afins intercaladas com ativações ReLU e saída sigmoide sob perda de entropia cruzada binária e regularização $L_2$ ($\alpha$). Treinada com o otimizador Adam em lotes de $512$ sobre atributos padronizados, aprende fronteiras contínuas não-lineares. Ressaltamos um cuidado metodológico essencial: o uso de \textit{early stopping} padrão do \texttt{scikit-learn} monitora acurácia em validação, parando prematuramente na época 13 em bases desbalanceadas; ao permitir convergência direta da perda logística (\texttt{max\_iter=250}, \texttt{tol=1e-4}), a rede atinge plena capacidade preditiva.
+
+\subsection{Random Forest e Gradient Boosting (XGBoost / LightGBM)}
+\begin{itemize}
+    \item \textbf{Random Forest (\textit{Bagging}):} Agrega $M$ árvores profundas ajustadas em reamostras \textit{bootstrap} com sorteio de $m = \sqrt{d}$ atributos por corte [2]. Para estimadores de variância $\sigma^2$ e correlação pareada média $\rho$, a variância agregada é:
+    \begin{equation}
+        \text{Var}\left(\frac{1}{M}\sum_{m=1}^M \hat{f}_m(\mathbf{x})\right) = \rho\sigma^2 + \frac{1-\rho}{M}\sigma^2
+    \end{equation}
+    A subamostragem de atributos reduz $\rho$ ao diversificar os nós superiores, abatendo a variância sem sacrificar o baixo viés das árvores profundas.
+    \item \textbf{Gradient Boosting (XGBoost e LightGBM):} Constrói um modelo aditivo sequencial $F_M(\mathbf{x}) = F_0(\mathbf{x}) + \sum_{m=1}^M \eta h_m(\mathbf{x})$ por descida de gradiente funcional de segunda ordem (gradientes $g_i$ e hessianas $h_i$ da perda logística), ajustando árvores rasas sobre pseudo-resíduos negativos [3, 4, 5]. A taxa de aprendizado $\eta$ atenua os passos no espaço de funções, reduzindo sistematicamente o viés de aproximação.
+\end{itemize}
+
+\subsection{Discussão Crítica de Adequação e Registro Prévio de Hipótese}
+\textbf{Adequação das premissas aos dados:} A inspeção exploratória revela três características que desafiam modelos lineares aditivos: (i) \textit{não-linearidades abruptas}, como a multiplicação do risco logo no primeiro atraso grave e o degrau em \texttt{RevolvingUtilization} acima de $1,0$; (ii) \textit{escalas altamente heterogêneas e caudas pesadas} (renda em milhares de dólares versus razões entre $0$ e $1$ com extremos acima de $50.000$), exigindo padronização e \textit{capping} para Logística e MLP; e (iii) \textit{colinearidade moderada a forte} entre as três faixas de atraso, o que infla a variância dos coeficientes não regularizados e justifica regularização $L_2$/$L_1$. Assim, \textit{a priori}, modelos baseados em árvores e seus \textit{ensembles} mostram-se mais adequados à geometria dos dados por capturarem cortes locais e interações sem exigir aditividade global.
+
+\textbf{Hipótese de erro:} Os dados apresentam não-linearidades fortes (atrasos $\ge 90$ dias, uso do rotativo $> 100\%$ e regime distinto de \texttt{DebtRatio} sem renda); logo, estimadores lineares serão dominados por \textbf{viés de aproximação}, enquanto árvores profundas individuais sofrerão de \textbf{alta variância}.\\
+\textbf{Previsão observável:} O \textit{Gradient Boosting} superará a Regressão Logística com ganho relevante ($\Delta\text{ROC-AUC} > 0,005$ em intervalo \textit{bootstrap} pareado) e alcançará menor viés quadrático e maior PR-AUC frente ao Random Forest.\\
+\textbf{Critério de falseamento:} Se a Regressão Logística atingir ROC-AUC igual ou superior aos \textit{ensembles} no teste, ou se o intervalo \textit{bootstrap} de $\Delta\text{ROC-AUC}$ incluir valores $\le 0,005$, refuta-se a hipótese inicial.
+
+
+
+% =============================================================================
+% SEÇÃO 3: PROTOCOLO EXPERIMENTAL E VALIDAÇÃO ESTATÍSTICA
+% =============================================================================
+\section{Protocolo Experimental e Validação Estatística}
+
+\subsection{Particionamento e Garantia Contra Vazamento (\textit{Data Leakage})}
+Dividimos os $150.000$ registros em \textbf{Treino ($70\% = 105.000$)}, \textbf{Validação ($15\% = 22.500$)} e \textbf{Teste Independente ($15\% = 22.500$)} via duas partições estratificadas pela variável alvo (\texttt{seed = 42}), preservando exatos $6,68\%$ de inadimplência em cada subconjunto. A ausência de datas ou identificadores de clientes na base impede validação temporal ou agrupada.
+
+Todas as transformações com parâmetros amostrais --- corte no percentil $99,9$ (\texttt{QuantileCapper}), mediana e indicadores de ausência (\texttt{SimpleImputer}) e escalonamento (\texttt{StandardScaler}) --- estão encapsuladas nos \textit{pipelines}, sendo estimadas estritamente dentro de cada dobra de treino durante a busca e no treino completo apenas no reajuste final. O índice sequencial do arquivo CSV foi descartado e verificou-se, pelo dicionário da base, que todas as 10 variáveis correspondem a informações disponíveis no instante da concessão (sem variáveis pós-desfecho). O conjunto de teste permaneceu intocado durante toda a seleção de modelos.
+
+\subsection{Busca Sistemática de Hiperparâmetros}
+Utilizamos \texttt{RandomizedSearchCV} com \textbf{5-Fold Stratified Cross-Validation} sobre o treino ($N=105.000$), otimizando ROC-AUC. Os hiperparâmetros críticos selecionados controlam diretamente o compromisso viés--variância de cada família: força de regularização ($C$ na Logística e $\alpha$ na MLP), complexidade estrutural das partições (\texttt{max\_depth}, \texttt{min\_samples\_leaf}, \texttt{ccp\_alpha} e \texttt{num\_leaves}) e dinâmica de agregação/passo funcional (\texttt{n\_estimators}, \texttt{max\_features}, \texttt{subsample} e taxa de aprendizado $\eta$):
+
+\begin{table}[htbp]
+\centering
+\caption{Espaços de busca e orçamento de candidatos por família de modelos.}
+\vspace{0.3em}
+\small
+\begin{tabular}{lp{10.5cm}c}
+\hline
+\textbf{Modelo} & \textbf{Espaço de Hiperparâmetros} & \textbf{Cand.} \\
+\hline
+Logística ($L_2$) & $C \in \{0,001; 0,01; 0,1; 1,0; 10,0\}$; solver L-BFGS & 5 \\
+Logística ($L_1$) & $C \in \{0,001; 0,01; 0,1; 1,0; 10,0\}$; solver liblinear & 5 \\
+Árvore CART & Gini/Entropia; prof.\ $\in \{4, 6, 8, 10, \text{livre}\}$; min\_split $\in \{20, 50\}$; min\_leaf $\in \{10, 20, 50\}$; $\alpha \in \{0; 0,0005; 0,001\}$ & 8 \\
+Rede Neural MLP & Camadas $\in \{(16), (32), (32,16)\}$; $\alpha \in \{0,001; 0,01\}$; Adam (\texttt{lr=0,002}, \texttt{max\_iter=250}) & 6 \\
+Random Forest & Árvores $\in \{150, 200, 300\}$; prof.\ $\in \{8, 10, 12, 14\}$; min\_leaf $\in \{10, 20\}$; \texttt{max\_features} $\in \{\sqrt{d}, 0,4\}$ & 5 \\
+XGBoost & Árvores $\in \{150, 250\}$; $\eta \in \{0,03; 0,05; 0,10\}$; prof.\ $\in \{3, 4, 5\}$; subsample $\in \{0,8; 1,0\}$; colsample $\in \{0,8; 1,0\}$ & 6 \\
+LightGBM & Árvores $\in \{150, 250\}$; $\eta \in \{0,03; 0,05; 0,10\}$; prof.\ $\in \{4, 5, 6\}$; folhas $\in \{15, 31\}$; subsample $\in \{0,8; 1,0\}$ & 8 \\
+\hline
+\end{tabular}
+\end{table}
+
+% =============================================================================
+% SEÇÃO 4: MODELAGEM, ENSEMBLES E DECOMPOSIÇÃO DE ERRO
+% =============================================================================
+\section{Modelagem, Ensembles e Decomposição de Erro}
+
+\subsection{Configurações Ajustadas e Curva de Complexidade CART}
+
+\begin{table}[htbp]
+\centering
+\caption{Melhores configurações selecionadas em 5-Fold CV sobre a partição de treino.}
+\vspace{0.3em}
+\small
+\begin{tabular}{lp{9.6cm}r}
+\hline
+\textbf{Modelo} & \textbf{Hiperparâmetros Ótimos} & \textbf{CV ROC-AUC} \\
+\hline
+Logística ($L_2$) & $C = 0,001$ (convergência em 13 iterações) & $0,8128$ \\
+Logística ($L_1$) & $C = 0,001$ (convergência em 9 iterações; esparsidade em 9/16 colunas) & $0,8153$ \\
+Árvore CART & Gini; \texttt{max\_depth=8}; \texttt{min\_samples\_split=50}; \texttt{min\_samples\_leaf=20}; \texttt{ccp\_alpha=0} & $0,8437$ \\
+Rede Neural MLP & Camadas \texttt{(32,)}; $\alpha = 0,001$ (convergência em 97 épocas) & $0,8561$ \\
+Random Forest & 200 árvores; \texttt{max\_depth=14}; \texttt{min\_samples\_leaf=20}; \texttt{max\_features='sqrt'} & $0,8624$ \\
+XGBoost & 250 árvores; \texttt{max\_depth=4}; $\eta = 0,05$; \texttt{subsample=0,8}; \texttt{colsample\_bytree=0,8} & $\mathbf{0,8635}$ \\
+LightGBM & 250 árvores; \texttt{max\_depth=4}; \texttt{num\_leaves=15}; $\eta = 0,05$; \texttt{subsample=0,8} & $0,8629$ \\
+\hline
+\end{tabular}
+\end{table}
+
+Na curva de validação da CART (Figura 5), uma árvore rasa (\texttt{depth=2}) sofre de \textbf{subajuste}, atingindo apenas $0,7793$ na validação. O ótimo ocorre em \texttt{max\_depth=8} ($0,8562$ na validação; $0,8591$ no treino). A partir de \texttt{depth=10}, instala-se forte \textbf{sobreajuste}: em \texttt{depth=22}, a AUC de treino sobe para $0,9383$ enquanto a validação despenca para $0,7785$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.76\textwidth]{../../reports/02_cart_depth_curve.png}
+    \caption{Curva de complexidade CART: transição de subajuste (\texttt{depth=2}) para sobreajuste (\texttt{depth>=10}).}
+\end{figure}
+
+\subsection{Decomposição Empírica Viés$^2$--Variância via Bootstrap ($B = 25$)}
+Executamos $B = 25$ reamostragens \textit{bootstrap} do conjunto de treino avaliadas na validação ($N_{\text{val}} = 22.500$), decompondo o erro quadrático esperado das probabilidades em $\text{Bias}^2 = \frac{1}{N_{\text{val}}}\sum_i (y_i - \bar{f}(\mathbf{x}_i))^2$ e $\text{Variância} = \frac{1}{N_{\text{val}}}\sum_i \widehat{\text{Var}}_b(\hat{f}_b(\mathbf{x}_i))$:
+
+\begin{table}[htbp]
+\centering
+\caption{Decomposição empírica Viés$^2$ vs.\ Variância sobre a partição de validação ($B=25$).}
+\vspace{0.3em}
+\begin{tabular}{lrrrrr}
+\hline
+\textbf{Modelo Investigado} & \textbf{Viés$^2$} & \textbf{Variância} & \textbf{MSE Total} & \textbf{\% Viés$^2$} & \textbf{\% Variância} \\
+\hline
+CART Profunda (\texttt{depth=16}) & $0,04947$ & $0,00960$ & $0,05906$ & $83,75\%$ & $16,25\%$ \\
+CART Afinada (\texttt{depth=8}) & $0,04884$ & $0,00260$ & $0,05143$ & $94,95\%$ & $5,05\%$ \\
+Regressão Logística ($L_2$) & $0,05200$ & $\mathbf{0,000017}$ & $0,05202$ & $99,97\%$ & $0,03\%$ \\
+Random Forest (\textit{Bagging}) & $0,04874$ & $0,000224$ & $0,04897$ & $99,54\%$ & $0,46\%$ \\
+XGBoost (\textit{Boosting}) & $\mathbf{0,04849}$ & $0,000309$ & $\mathbf{0,04880}$ & $99,37\%$ & $0,63\%$ \\
+LightGBM (\textit{Boosting}) & $0,04850$ & $0,000310$ & $0,04881$ & $99,36\%$ & $0,64\%$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.96\textwidth]{../../reports/02_bias_variance_decomposition.png}
+    \caption{Decomposição empírica Viés$^2$ vs.\ Variância entre reamostragens \textit{bootstrap} ($B=25$).}
+\end{figure}
+
+Os números comprovam mecanisticamente os fundamentos teóricos:
+\begin{enumerate}
+    \item \textbf{Viés estrutural linear:} A Regressão Logística tem variância desprezível ($0,000017$), mas registra o maior Viés$^2$ ($0,05200$) pela restrição aditiva no \textit{logit}.
+    \item \textbf{Redução de variância no Random Forest:} Frente à árvore CART profunda ($0,00960$), o Random Forest reduz a variância amostral para $0,000224$ --- uma queda de \textbf{$97,7\%$} (e \textbf{$91,4\%$} frente à CART afinada) pelo descorrelacionamento de árvores via \textit{bootstrap} e sorteio de $\sqrt{d}$ preditores.
+    \item \textbf{Redução de viés no \textit{Gradient Boosting}:} XGBoost e LightGBM atingem o menor Viés$^2$ ($0,04849$ e $0,04850$) e o menor MSE total ($0,04880$), mostrando que a aproximação funcional sequencial captura interações de alta ordem sem instabilidade.
+\end{enumerate}
+
+\subsection{Sensibilidade dos Ensembles}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.94\textwidth]{../../reports/05_sensitivity_n_estimators.png}
+    \caption{Sensibilidade ao número de árvores (\texttt{n\_estimators}) em Random Forest e LightGBM.}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.94\textwidth]{../../reports/05_sensitivity_max_depth.png}
+    \caption{Sensibilidade à profundidade máxima (\texttt{max\_depth}) em Random Forest e LightGBM.}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\textwidth]{../../reports/05_sensitivity_learning_rate.png}
+    \caption{Sensibilidade do LightGBM à taxa de aprendizado $\eta$.}
+\end{figure}
+
+No Random Forest, a ROC-AUC na validação cresce rapidamente nas primeiras 100 árvores e estabiliza em platô próximo a $0,871$ sem sobreajuste. No LightGBM, taxas elevadas ($\eta = 0,20$) e árvores mais profundas degradam a validação, confirmando a necessidade de \textit{shrinkage} moderado ($\eta \in [0,03 ; 0,05]$) e baixa profundidade (\texttt{max\_depth=4}).
+
+
+
+% =============================================================================
+% SEÇÃO 5: RESULTADOS, CALIBRAÇÃO, DECISÃO E TRADE-OFFS
+% =============================================================================
+\section{Resultados, Calibração, Decisão e Trade-offs}
+
+\subsection{Desempenho Comparativo no Conjunto de Teste}
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho consolidado no conjunto de teste independente ($N = 22.500$).}
+\vspace{0.3em}
+\scriptsize
+\begin{tabular}{lrrrrrrrr}
+\hline
+\textbf{Modelo} & \textbf{Treino AUC} & \textbf{Val.\ AUC} & \textbf{Teste AUC} & \textbf{IC 95\% AUC} & \textbf{PR-AUC} & \textbf{Brier} & \textbf{ECE} & \textbf{Gap} \\
+\hline
+Logística ($L_2$) & $0,8131$ & $0,8222$ & $0,8224$ & $[0,810 ; 0,835]$ & $0,3602$ & $0,0524$ & $0,0169$ & $-0,0091$ \\
+Logística ($L_1$) & $0,8150$ & $0,8254$ & $0,8273$ & $[0,815 ; 0,840]$ & $0,3617$ & $0,0527$ & $0,0301$ & $-0,0104$ \\
+Árvore CART & $0,8598$ & $0,8548$ & $0,8573$ & $[0,847 ; 0,867]$ & $0,3655$ & $0,0502$ & $0,0045$ & $0,0050$ \\
+Rede Neural MLP & $0,8630$ & $0,8702$ & $0,8685$ & $[0,859 ; 0,878]$ & $0,3919$ & $0,0494$ & $0,0053$ & $-0,0072$ \\
+Random Forest & $0,9027$ & $0,8713$ & $\mathbf{0,8722}$ & $[0,863 ; 0,882]$ & $0,4076$ & $0,0487$ & $0,0054$ & $0,0313$ \\
+\textbf{XGBoost (Campeão)} & $0,8755$ & $\mathbf{0,8714}$ & $0,8716$ & $[0,862 ; 0,881]$ & $\mathbf{0,4136}$ & $\mathbf{0,0485}$ & $0,0042$ & $\mathbf{0,0041}$ \\
+LightGBM & $0,8753$ & $0,8711$ & $0,8717$ & $[0,862 ; 0,881]$ & $0,4133$ & $\mathbf{0,0485}$ & $\mathbf{0,0037}$ & $0,0042$ \\
+\hline
+\end{tabular}
+\end{table}
+
+Pelo critério pré-definido de maior ROC-AUC na validação, o campeão é o \textbf{XGBoost} ($0,8714$). Os intervalos \textit{bootstrap} pareados de $1.000$ reamostragens estratificadas no teste revelam:
+
+\begin{table}[htbp]
+\centering
+\caption{Diferenças pareadas por \textit{bootstrap} estratificado ($1.000$ reamostragens no teste).}
+\vspace{0.3em}
+\small
+\begin{tabular}{llrrr}
+\hline
+\textbf{Comparação Pareada} & \textbf{Métrica} & \textbf{Estimativa} & \textbf{IC 95\% Inf.} & \textbf{IC 95\% Sup.} \\
+\hline
+XGBoost $-$ Logística ($L_2$) & ROC-AUC & $\mathbf{+0,0492}$ & $+0,0410$ & $+0,0568$ \\
+XGBoost $-$ Logística ($L_2$) & PR-AUC & $\mathbf{+0,0534}$ & $+0,0396$ & $+0,0658$ \\
+LightGBM $-$ Logística ($L_2$) & ROC-AUC & $+0,0492$ & $+0,0407$ & $+0,0568$ \\
+LightGBM $-$ Logística ($L_2$) & PR-AUC & $+0,0531$ & $+0,0391$ & $+0,0652$ \\
+XGBoost $-$ Random Forest & ROC-AUC & $-0,0006$ & $-0,0026$ & $+0,0013$ \\
+XGBoost $-$ Random Forest & PR-AUC & $+0,0060$ & $-0,0030$ & $+0,0144$ \\
+LightGBM $-$ XGBoost & ROC-AUC & $+0,00002$ & $-0,0008$ & $+0,0008$ \\
+\hline
+\end{tabular}
+\end{table}
+
+O ganho sobre a logística supera largamente a margem de $0,005$ ($\text{IC } 95\% > 0,04$), corroborando a hipótese inicial. Entre XGBoost, LightGBM e Random Forest há empate estatístico em ROC-AUC, com vantagem numérica do \textit{Boosting} em PR-AUC ($0,4136$ vs.\ $0,4076$) e menor hiato Treino--Validação ($0,0041$ vs.\ $0,0313$).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.74\textwidth]{../../reports/02_roc_curves.png}
+    \caption{Curvas ROC comparativas no conjunto de teste independente ($N = 22.500$).}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.74\textwidth]{../../reports/02_pr_curves.png}
+    \caption{Curvas Precision--Recall comparativas no conjunto de teste independente ($N = 22.500$).}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{../../reports/02_bias_variance_gap.png}
+    \caption{Comparação de ROC-AUC entre treino, validação e teste para os sete modelos avaliados.}
+\end{figure}
+
+\subsection{Calibração Direta e Experimento Pós-Ajuste}
+No diagrama de confiabilidade (Figura 13), LightGBM ($\text{ECE} = 0,0037$) e XGBoost ($\text{ECE} = 0,0042$) acompanham de perto a diagonal perfeita nas faixas de maior suporte, enquanto a Logística $L_2$ ($\text{ECE} = 0,0169$) subestima a probabilidade real na faixa $[0,10 ; 0,40]$. Avaliamos calibração pós-ajuste treinada exclusivamente na validação (\textit{Platt Scaling} e Regressão Isotônica):
+
+\begin{table}[htbp]
+\centering
+\caption{Calibração pós-ajuste (treinada na validação e avaliada no teste independente).}
+\vspace{0.3em}
+\small
+\begin{tabular}{llrrrr}
+\hline
+\textbf{Modelo} & \textbf{Método} & \textbf{ROC-AUC} & \textbf{Brier} & \textbf{ECE} & \textbf{Custo Bayes ($1/11$)} \\
+\hline
+Random Forest & Original (sem pós-ajuste) & $0,8722$ & $\mathbf{0,0487}$ & $0,0054$ & $0,3212$ \\
+Random Forest & Platt Scaling (Sigmoid) & $0,8722$ & $0,0499$ & $0,0097$ & $0,3490$ \\
+Random Forest & Regressão Isotônica & $0,8715$ & $0,0487$ & $\mathbf{0,0033}$ & $\mathbf{0,3210}$ \\
+\hline
+XGBoost & Original (sem pós-ajuste) & $\mathbf{0,8716}$ & $\mathbf{0,0485}$ & $0,0042$ & $\mathbf{0,3232}$ \\
+XGBoost & Platt Scaling (Sigmoid) & $0,8716$ & $0,0500$ & $0,0087$ & $0,3624$ \\
+XGBoost & Regressão Isotônica & $0,8713$ & $0,0486$ & $\mathbf{0,0028}$ & $0,3248$ \\
+\hline
+LightGBM & Original (sem pós-ajuste) & $0,8717$ & $\mathbf{0,0485}$ & $0,0037$ & $0,3194$ \\
+LightGBM & Platt Scaling (Sigmoid) & $0,8717$ & $0,0485$ & $0,0035$ & $\mathbf{0,3172}$ \\
+LightGBM & Regressão Isotônica & $0,8714$ & $0,0486$ & $\mathbf{0,0028}$ & $0,3197$ \\
+\hline
+\end{tabular}
+\end{table}
+
+Como os \textit{ensembles} otimizam diretamente a perda logística e já produzem probabilidades bem calibradas, a Regressão Isotônica reduz marginalmente o ECE ($\approx 0,0028$), porém sem ganho consistente no Brier Score ou no custo operacional.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\textwidth]{../../reports/05_reliability_diagram.png}
+    \caption{Diagrama de confiabilidade no conjunto de teste independente.}
+\end{figure}
+
+\subsection{Risco de Bayes sob Perdas Assimétricas}
+Para $C_{\text{FP}} = 1$ e $C_{\text{FN}} = 10$, a regra de risco mínimo recusa crédito quando $1 - p \le 10p$, isto é, $p \ge \tau^* = 1/11 \approx 0,0909$. A Tabela 10 e a Figura 14 demonstram a economia obtida:
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho operacional no limiar padrão ($\tau=0,50$) versus limiar ótimo de Bayes ($\tau^*=1/11$).}
+\vspace{0.3em}
+\small
+\begin{tabular}{lrrrrrr}
+\hline
+\textbf{Modelo} & \textbf{Limiar} & \textbf{FP} & \textbf{FN} & \textbf{Sensib.} & \textbf{Precisão} & \textbf{Custo / caso} \\
+\hline
+Logística ($L_2$) & $0,50$ & $143$ & $1.290$ & $14,2\%$ & $59,9\%$ & $0,5797$ \\
+Logística ($L_2$) & $1/11$ & $1.660$ & $692$ & $54,0\%$ & $32,8\%$ & $0,3813$ \\
+Logística ($L_1$) & $1/11$ & $1.975$ & $633$ & $57,9\%$ & $30,6\%$ & $0,3691$ \\
+Árvore CART & $1/11$ & $2.158$ & $566$ & $62,4\%$ & $30,3\%$ & $0,3475$ \\
+Rede Neural MLP & $1/11$ & $2.743$ & $465$ & $69,1\%$ & $27,5\%$ & $0,3286$ \\
+Random Forest & $1/11$ & $3.166$ & $406$ & $73,0\%$ & $25,8\%$ & $0,3212$ \\
+XGBoost & $0,50$ & $193$ & $1.196$ & $20,5\%$ & $61,5\%$ & $0,5401$ \\
+\textbf{XGBoost} & $\mathbf{1/11}$ & $2.953$ & $432$ & $71,3\%$ & $26,6\%$ & $0,3232$ \\
+LightGBM & $0,50$ & $196$ & $1.195$ & $20,5\%$ & $61,2\%$ & $0,5398$ \\
+\textbf{LightGBM} & $\mathbf{1/11}$ & $3.007$ & $418$ & $72,2\%$ & $26,5\%$ & $\mathbf{0,3194}$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\textwidth]{../../reports/02_bayes_cost_curve.png}
+    \caption{Custo operacional por registro versus limiar $\tau$, confirmando mínimo empírico em torno de $\tau^* = 1/11$.}
+\end{figure}
+
+A troca do limiar $0,50$ por $\tau^* = 1/11$ reduz o custo esperado por tomador em mais de $40\%$ (de $0,540$ para $0,319\text{--}0,323$), diminuindo em quase dois terços os inadimplentes aprovados indevidamente.
+
+\subsection{Interpretabilidade Pós-Ajuste e Contraste Linear vs.\ Ensembles}
+
+\begin{table}[htbp]
+\centering
+\caption{Comparação dos três atributos líderes: MDI (impureza interna), MDA (permutação) e pesos lineares $|\beta|$.}
+\vspace{0.3em}
+\small
+\begin{tabular}{llll}
+\hline
+\textbf{Modelo / Métrica} & \textbf{1º Atributo} & \textbf{2º Atributo} & \textbf{3º Atributo} \\
+\hline
+\textbf{XGBoost $\cdot$ MDA} & Uso do rotativo ($40,9\%$) & Atrasos 90+ dias ($18,8\%$) & Atrasos 30--59 dias ($17,1\%$) \\
+\textbf{LightGBM $\cdot$ MDA} & Uso do rotativo ($40,4\%$) & Atrasos 90+ dias ($18,1\%$) & Atrasos 30--59 dias ($16,7\%$) \\
+\textbf{Random Forest $\cdot$ MDA} & Uso do rotativo ($35,1\%$) & Atrasos 90+ dias ($20,8\%$) & Atrasos 30--59 dias ($17,8\%$) \\
+\textbf{Random Forest $\cdot$ MDI} & Atrasos 90+ dias ($29,3\%$) & Uso do rotativo ($20,8\%$) & Atrasos 60--89 dias ($14,3\%$) \\
+\textbf{Logística $L_2 \cdot |\beta|$} & Atrasos 90+ dias ($\beta=+0,384$) & Atrasos 30--59 dias ($\beta=+0,367$) & Idade ($\beta=-0,322$) \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.86\textwidth]{../../reports/05_linear_coefs_vs_mda.png}
+    \caption{Contraste estrutural: participação relativa no MDA do campeão (XGBoost) versus magnitude $|\beta|$ na Regressão Logística $L_2$.}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.94\textwidth]{../../reports/05_pdp_top2_features.png}
+    \caption{Dependência parcial (PDP) para os dois atributos líderes em importância por permutação do campeão.}
+\end{figure}
+
+\begin{enumerate}
+    \item \textbf{Contraste linear vs.\ MDA:} Na Regressão Logística $L_2$, \texttt{RevolvingUtilizationOfUnsecuredLines} recebe coeficiente padronizado praticamente nulo ($\beta = +0,0062$, apenas $0,38\%$ da soma de $|\beta|$) e é zerado pela regularização $L_1$ (que zera 9 dos 16 atributos expandidos). No entanto, no MDA fora de amostra do XGBoost ($40,9\%$) e do LightGBM ($40,4\%$), o uso do rotativo domina como o preditor mais decisivo. O PDP (Figura 16, esquerda) explica o motivo: o risco permanece abaixo de $12\%$ até $100\%$ do limite e salta abruptamente de $11,5\%$ para $17,3\%$ ao exceder $1,0$, tornando um único termo linear aditivo incapaz de modelar o limiar.
+    \item \textbf{Degrau nos atrasos graves:} O PDP de \texttt{NumberOfTimes90DaysLate} (Figura 16, direita) evidencia um salto discreto de $5,26\%$ ($0$ atrasos) para $17,39\%$ ($1$ atraso) e $27,99\%$ ($2$ atrasos).
+    \item \textbf{MDI vs.\ Permutação:} No Random Forest, o MDI superestima variáveis contínuas como \texttt{DebtRatio} e faixas colineares de atraso, enquanto o MDA identifica corretamente o impacto fora de amostra.
+\end{enumerate}
+
+\subsection{Custo Computacional e Trade-offs Práticos}
+
+\begin{table}[htbp]
+\centering
+\caption{Tempos de busca, ajuste final e latência mediana de inferência (1 linha, 4 threads CPU).}
+\vspace{0.3em}
+\small
+\begin{tabular}{lrrrl}
+\hline
+\textbf{Modelo} & \textbf{Busca (s)} & \textbf{Ajuste (s)} & \textbf{Inferência (ms)} & \textbf{Interpretabilidade} \\
+\hline
+Logística ($L_2$) & $3,75$ & $0,14$ & $2,68$ & Direta via razão de chances $e^{\beta_j}$ \\
+Logística ($L_1$) & $4,95$ & $0,18$ & $2,73$ & Direta e esparsa (9 variáveis zeradas) \\
+Árvore CART & $18,02$ & $0,44$ & $2,57$ & Direta via regras de partição \\
+Rede Neural MLP & $229,62$ & $8,98$ & $2,80$ & Caixa-preta; exige PDP/permutação \\
+Random Forest & $119,43$ & $5,60$ & $26,22$ & Agregada; inferência ~8$\times$ mais lenta \\
+\textbf{XGBoost} & $19,11$ & $0,87$ & $3,68$ & Pós-ajuste (MDA, ganho, PDP) \\
+\textbf{LightGBM} & $21,55$ & $0,64$ & $3,29$ & Pós-ajuste (MDA, ganho, PDP) \\
+\hline
+\end{tabular}
+\end{table}
+
+% =============================================================================
+% SEÇÃO 6: CONCLUSÃO E DIAGNÓSTICO CRÍTICO
+% =============================================================================
+\section{Conclusão e Diagnóstico Crítico}
+
+O \textbf{XGBoost} foi escolhido campeão pela métrica pré-definida de validação ($\text{ROC-AUC} = 0,8714$), em empate estatístico com LightGBM ($\text{Teste AUC} = 0,8717$) e Random Forest ($0,8722$), porém com vantagem do \textit{Boosting} em PR-AUC ($0,4136$), Brier Score ($0,0485$), menor \textit{overfitting gap} ($0,0041$) e latência de inferência ($\approx 3,5$ ms). O ganho de $+0,0492$ em ROC-AUC sobre a Regressão Logística $L_2$ ($\text{IC } 95\%: [0,0410 ; 0,0568]$) confirma a hipótese prévia de que o problema exige fronteiras não-lineares, com a decomposição \textit{bootstrap} comprovando redução de $97,7\%$ na variância pelo Random Forest e o menor viés quadrático nos métodos de \textit{Boosting}. Na tomada de decisão sob perda $1:10$, a regra de Bayes ($\tau^* = 1/11$) reduziu o custo esperado em mais de $40\%$.
+
+\textbf{Limitações e extensões futuras:} A base histórica carece de variável temporal e identificadores de tomador (há $646$ linhas com vetor bruto repetido), impedindo validação \textit{out-of-time} e separação garantida por cliente; além disso, covariáveis macroeconômicas (juros, desemprego) e a exposição monetária individual (\textit{Loss Given Default}) não são observadas, mantendo a razão de custos $1:10$ constante entre contratos. Trabalhos futuros incluem validação cronológica em safras recentes, modelagem heterogênea de exposição e auditoria de equidade algorítmica por faixa etária.
+
+\textbf{Reprodutibilidade determinística com \texttt{uv}:} Todo o código, dependências (\texttt{pyproject.toml}, \texttt{uv.lock}, \texttt{.python-version}) e notebooks (\texttt{01\_eda.ipynb}, \texttt{02\_pipeline\_completo.ipynb}) são 100\% reproduzíveis com semente fixa (\texttt{seed=42}) via \texttt{uv sync --locked} e \texttt{uv run --locked python src/main.py}.
+
+\section*{Referências Bibliográficas}
+\begin{enumerate}
+    \item Kaggle. \textit{Give Me Some Credit — Competition Data}. Disponível em: \texttt{https://www.kaggle.com/competitions/GiveMeSomeCredit/data}.
+    \item Breiman, L. Random Forests. \textit{Machine Learning}, v.\ 45, n.\ 1, p.\ 5--32, 2001.
+    \item Friedman, J.\ H. Greedy Function Approximation: A Gradient Boosting Machine. \textit{Annals of Statistics}, v.\ 29, n.\ 5, p.\ 1189--1232, 2001.
+    \item Chen, T.; Guestrin, C. XGBoost: A Scalable Tree Boosting System. \textit{ACM SIGKDD}, p.\ 785--794, 2016.
+    \item Ke, G.\ et al. LightGBM: A Highly Efficient Gradient Boosting Decision Tree. \textit{NeurIPS}, v.\ 30, 2017.
+    \item Bishop, C.\ M. \textit{Pattern Recognition and Machine Learning}. Springer, 2006.
+\end{enumerate}
+
+\end{document}

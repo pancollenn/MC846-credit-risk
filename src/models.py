@@ -4,9 +4,9 @@ MC846 — Aprendizado de Máquina Supervisionado (IC-UNICAMP)
 Fase 3: Formalismo Teórico e Hipóteses Prévias
 
 Famílias de Modelos Implementadas:
-  1. Regressão Logística Regularizada (L1/L2)
+  1. Regressão Logística Regularizada L2 (Ridge - Priori Gaussiana MAP) e L1 (Lasso - Priori de Laplace MAP)
   2. Árvore de Decisão CART (com poda por complexidade de custo)
-  3. MLP com ativação ReLU
+  3. Rede Neural MLP com ativação ReLU e parada antecipada (early stopping)
   4. Random Forest (Bagging de árvores profundas com subamostragem de atributos)
   5. Gradient Tree Boosting (LightGBM e XGBoost)
 """
@@ -28,7 +28,7 @@ from .sanitization import OUTLIER_COLS, QuantileCapper, RANDOM_STATE
 
 
 # ---------------------------------------------------------------------------
-# 1. Regressão Logística Regularizada (L1 / L2)
+# 1. Regressão Logística Regularizada (L2 Ridge / L1 Lasso)
 # ---------------------------------------------------------------------------
 
 def build_logistic_regression_pipeline(
@@ -51,20 +51,30 @@ def build_logistic_regression_pipeline(
     """
     scaler = RobustScaler() if scaler_type == "robust" else StandardScaler()
 
-    # Ajusta solver se penalty for l1 ou elasticnet
     actual_solver = solver
-    if penalty in ["l1", "elasticnet"] and actual_solver == "lbfgs":
+    resolved_l1_ratio: float | None = 0.0
+    resolved_C = C
+
+    if penalty == "l1":
+        resolved_l1_ratio = 1.0
+        if actual_solver == "lbfgs":
+            actual_solver = "liblinear"
+    elif penalty == "elasticnet":
+        resolved_l1_ratio = l1_ratio if l1_ratio is not None else 0.5
         actual_solver = "saga"
+    elif penalty is None:
+        resolved_l1_ratio = 0.0
+        resolved_C = float("inf")
+    else:
+        resolved_l1_ratio = 0.0 if l1_ratio is None else l1_ratio
 
     classifier_kwargs: dict[str, Any] = {
-        "penalty": penalty,
-        "C": C,
+        "l1_ratio": resolved_l1_ratio,
+        "C": resolved_C,
         "solver": actual_solver,
         "random_state": random_state,
         "max_iter": max_iter,
     }
-    if penalty == "elasticnet":
-        classifier_kwargs["l1_ratio"] = l1_ratio if l1_ratio is not None else 0.5
 
     return Pipeline(
         [
@@ -76,12 +86,35 @@ def build_logistic_regression_pipeline(
     )
 
 
+def build_logistic_l1_pipeline(
+    C: float = 1.0,
+    scaler_type: Literal["robust", "standard"] = "standard",
+    random_state: int = RANDOM_STATE,
+    max_iter: int = 500,
+) -> Pipeline:
+    """Constrói pipeline de Regressão Logística com regularização L1 (Lasso / Priori de Laplace)."""
+    return build_logistic_regression_pipeline(
+        penalty="l1",
+        C=C,
+        scaler_type=scaler_type,
+        solver="liblinear",
+        random_state=random_state,
+        max_iter=max_iter,
+    )
+
+
 # ---------------------------------------------------------------------------
-# 2. Árvore de Decisão CART (Classificação)
+# 2. Rede Neural MLP e Árvore de Decisão CART
 # ---------------------------------------------------------------------------
 
-def build_mlp_pipeline() -> Pipeline:
-    """MLP ReLU com perda logística e regularização L2."""
+def build_mlp_pipeline(
+    hidden_layer_sizes: tuple[int, ...] = (32, 16),
+    alpha: float = 0.001,
+    max_iter: int = 250,
+    learning_rate_init: float = 0.002,
+    random_state: int = RANDOM_STATE,
+) -> Pipeline:
+    """MLP ReLU com perda logística, regularização L2 e otimizador Adam convergente."""
     return Pipeline(
         [
             ("cap", QuantileCapper()),
@@ -90,11 +123,14 @@ def build_mlp_pipeline() -> Pipeline:
             (
                 "classifier",
                 MLPClassifier(
-                    hidden_layer_sizes=(32,),
-                    alpha=0.001,
+                    hidden_layer_sizes=hidden_layer_sizes,
+                    alpha=alpha,
                     batch_size=512,
-                    max_iter=100,
-                    random_state=RANDOM_STATE,
+                    learning_rate_init=learning_rate_init,
+                    max_iter=max_iter,
+                    tol=1e-4,
+                    early_stopping=False,
+                    random_state=random_state,
                 ),
             ),
         ]
@@ -233,6 +269,8 @@ def build_gradient_boosting_pipeline(
             colsample_bytree=colsample_bytree,
             reg_alpha=reg_alpha,
             reg_lambda=reg_lambda,
+            tree_method="hist",
+            device="cpu",
             random_state=random_state,
             n_jobs=n_jobs,
             eval_metric="logloss",
@@ -247,6 +285,11 @@ def build_gradient_boosting_pipeline(
     )
 
 
+def build_xgboost_pipeline(**kwargs: Any) -> Pipeline:
+    """Constrói pipeline de Gradient Tree Boosting com backend XGBoost (CPU hist)."""
+    return build_gradient_boosting_pipeline(backend="xgboost", **kwargs)
+
+
 # ---------------------------------------------------------------------------
 # 5. Dicionários de Hiperparâmetros para Busca Sistemática (Fase 4)
 # ---------------------------------------------------------------------------
@@ -254,12 +297,9 @@ def build_gradient_boosting_pipeline(
 PARAM_GRIDS: dict[str, dict[str, list[Any]]] = {
     "logistic_regression": {
         "classifier__C": [0.001, 0.01, 0.1, 1.0, 10.0],
-        "classifier__penalty": ["l2"],
-        "classifier__solver": ["lbfgs"],
     },
-    "mlp": {
-        "classifier__hidden_layer_sizes": [(16,), (32,), (32, 16)],
-        "classifier__alpha": [0.001, 0.01],
+    "logistic_regression_l1": {
+        "classifier__C": [0.001, 0.01, 0.1, 1.0, 10.0],
     },
     "decision_tree": {
         "classifier__criterion": ["gini", "entropy"],
@@ -268,11 +308,22 @@ PARAM_GRIDS: dict[str, dict[str, list[Any]]] = {
         "classifier__min_samples_leaf": [10, 20, 50],
         "classifier__ccp_alpha": [0.0, 0.0005, 0.001],
     },
+    "mlp": {
+        "classifier__hidden_layer_sizes": [(16,), (32,), (32, 16)],
+        "classifier__alpha": [0.001, 0.01],
+    },
     "random_forest": {
-        "classifier__n_estimators": [100, 150, 200],
-        "classifier__max_depth": [8, 10, 14],
+        "classifier__n_estimators": [150, 200, 300],
+        "classifier__max_depth": [8, 10, 12, 14],
         "classifier__min_samples_leaf": [10, 20],
         "classifier__max_features": ["sqrt", 0.4],
+    },
+    "xgboost": {
+        "classifier__n_estimators": [150, 250],
+        "classifier__learning_rate": [0.03, 0.05, 0.1],
+        "classifier__max_depth": [3, 4, 5],
+        "classifier__subsample": [0.8, 1.0],
+        "classifier__colsample_bytree": [0.8, 1.0],
     },
     "gradient_boosting": {
         "classifier__n_estimators": [150, 250],
@@ -290,9 +341,11 @@ PARAM_GRIDS: dict[str, dict[str, list[Any]]] = {
 
 MODEL_BUILDERS = {
     "logistic_regression": build_logistic_regression_pipeline,
+    "logistic_regression_l1": build_logistic_l1_pipeline,
     "decision_tree": build_cart_pipeline,
     "mlp": build_mlp_pipeline,
     "random_forest": build_random_forest_pipeline,
+    "xgboost": build_xgboost_pipeline,
     "gradient_boosting": build_gradient_boosting_pipeline,
 }
 
@@ -337,7 +390,7 @@ if __name__ == "__main__":
         columns=[f"feat_{i}" for i in range(10)],
     )
     # Insere missings e outliers propositalmente
-    X_dummy.rename(columns=dict(zip(X_dummy.columns[:2], OUTLIER_COLS)), inplace=True)
+    X_dummy = X_dummy.rename(columns=dict(zip(X_dummy.columns[:2], OUTLIER_COLS)))
     X_dummy.iloc[0:15, 0] = np.nan
     X_dummy.iloc[15:30, 4] = 999.0
     y_dummy = np.random.binomial(1, 0.1, size=200)
