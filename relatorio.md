@@ -1,6 +1,7 @@
 # Predição de Inadimplência em Crédito Pessoal: Formalismo Teórico, Ensembles, Decomposição Viés–Variância e Risco de Bayes
 
-**Autores:** Lucas Gomes Bussinger da Silva (RA: 247314) · Victor Itiro Ogitsu (RA: 244075)
+**Autores:** Lucas Gomes Bussinger da Silva (RA: 247314) · Victor Itiro Ogitsu (RA: 244075)  
+**Repositório GitHub:** https://github.com/pancollenn/MC846-credit-risk
 
 ### Resumo
 
