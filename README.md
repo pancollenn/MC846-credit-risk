@@ -58,8 +58,8 @@ Como $93,32\%$ da base é adimplente, a acurácia bruta é dominada pela classe 
 ![Curva de Risco de Bayes](reports/02_bayes_cost_curve.png)
 
 ### 4. Interpretabilidade: Não-Linearidades Capturadas pelos Ensembles
-* **Contraste Linear vs. MDA:** Na Logística $L_2$, `RevolvingUtilizationOfUnsecuredLines` recebe peso padronizado quase nulo ($\beta = +0,0062$, $0,38\%$ do total) e é zerado na $L_1$, mas lidera o ranking MDA fora de amostra do XGBoost e do LightGBM com **$\approx 41\%$** da importância total.
-* **Quebras de Patamar (PDPs):** A probabilidade média prevista salta abruptamente quando o uso do rotativo ultrapassa $1,0$ ($11,5\% \to 17,3\%$) e logo no primeiro atraso de 90+ dias ($5,3\% \to 17,4\%$).
+* **Contraste Linear vs. MDA:** Na Logística $L_2$, `RevolvingUtilizationOfUnsecuredLines` recebe peso padronizado quase nulo ($\beta = +0,0062$, apenas **0,38%** do total) e é zerado na $L_1$, mas lidera o ranking MDA fora de amostra do XGBoost e do LightGBM com **~41%** da importância total.
+* **Quebras de Patamar (PDPs):** A probabilidade média prevista salta abruptamente quando o uso do rotativo ultrapassa `1,0` (**11,5% → 17,3%**) e logo no primeiro atraso de 90+ dias (**5,3% → 17,4%**).
 
 ![Contraste Coeficientes Lineares vs MDA](reports/05_linear_coefs_vs_mda.png)
 
