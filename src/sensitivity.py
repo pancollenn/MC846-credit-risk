@@ -207,16 +207,36 @@ def run_feature_importance_and_pdp(
     reports_dir: Path = REPORTS_DIR,
 ) -> None:
     """Compara rankings na validação e calcula PDPs na escala de probabilidade."""
-    models_to_inspect = dict.fromkeys(("random_forest", "gradient_boosting", champion))
+    models_to_inspect = list(
+        dict.fromkeys(
+            k for k in ("random_forest", "xgboost", "gradient_boosting", champion)
+            if k in best_models
+        )
+    )
     reference = X_val.sample(n=min(len(X_val), 2000), random_state=RANDOM_STATE)
+
     logistic = best_models["logistic_regression"]
-    pd.Series(
+    coef_l2 = pd.Series(
         logistic.named_steps["classifier"].coef_[0],
         index=logistic.named_steps["imputer"].get_feature_names_out(),
         name="coeficiente",
-    ).sort_values(key=abs, ascending=False).to_csv(
+    )
+    coef_l2.sort_values(key=abs, ascending=False).to_csv(
         reports_dir / "05_logistic_coefficients.csv", index_label="atributo"
     )
+
+    if "logistic_regression_l1" in best_models:
+        log_l1 = best_models["logistic_regression_l1"]
+        coef_l1 = pd.Series(
+            log_l1.named_steps["classifier"].coef_[0],
+            index=log_l1.named_steps["imputer"].get_feature_names_out(),
+            name="coeficiente_l1",
+        )
+        coef_l1.sort_values(key=abs, ascending=False).to_csv(
+            reports_dir / "05_logistic_l1_coefficients.csv", index_label="atributo"
+        )
+
+    champion_ranking: pd.DataFrame | None = None
 
     for key in models_to_inspect:
         pipeline = best_models[key]
@@ -238,10 +258,13 @@ def run_feature_importance_and_pdp(
             reports_dir / f"05_permutation_{key}.png", by_attribute["desvio"],
         )
 
-        if key in ("random_forest", "gradient_boosting", "decision_tree"):
+        if key in ("random_forest", "gradient_boosting", "xgboost", "decision_tree"):
             if key == "gradient_boosting":
                 values = classifier.booster_.feature_importance(importance_type="gain")
                 label = "Ganho acumulado (LightGBM)"
+            elif key == "xgboost":
+                values = classifier.feature_importances_
+                label = "Ganho relativo (XGBoost)"
             else:
                 values = classifier.feature_importances_
                 label = "Redução média de impureza"
@@ -254,7 +277,8 @@ def run_feature_importance_and_pdp(
             plot_importance(importance, label, reports_dir / f"05_internal_{key}.png")
 
         if key == champion:
-            fig, axes = plt.subplots(1, 2, figsize=(11, 3.5), dpi=150)
+            champion_ranking = ranking.copy()
+            fig, axes = plt.subplots(1, 2, figsize=(11.5, 3.8), dpi=150)
             curves = []
             for ax, feature in zip(axes, ranking["atributo"].head(2)):
                 observed = X_val[feature].dropna()
@@ -269,13 +293,43 @@ def run_feature_importance_and_pdp(
                 curves.append(pd.DataFrame({
                     "atributo": feature, "valor": grid, "probabilidade_media": probabilities,
                 }))
-                ax.plot(grid, probabilities, "o-", color="#2b5c8f", markersize=3)
-                ax.set_xlabel(feature)
-                ax.set_ylabel("Probabilidade média prevista")
+                ax.plot(grid, probabilities, "o-", color="#2b5c8f", markersize=3.5)
+                ax.set_xlabel(ATTRIBUTE_LABELS.get(feature, feature), fontsize=9.5)
+                ax.set_ylabel("Probabilidade média prevista", fontsize=9.5)
+                ax.set_title(f"PDP: {feature}", fontsize=10, fontweight="bold")
+                ax.grid(True, linestyle="--", alpha=0.4)
             fig.tight_layout()
-            fig.savefig(reports_dir / "05_pdp_top2_features.png")
+            fig.savefig(reports_dir / "05_pdp_top2_features.png", bbox_inches="tight")
             plt.close(fig)
             pd.concat(curves).to_csv(reports_dir / "05_pdp_top2_features.csv", index=False)
+
+    # Contraste visual: Coeficientes Lineares (L2) vs. Importância por Permutação (MDA) do campeão
+    if champion_ranking is not None:
+        base_cols = list(X_val.columns)
+        comp_df = champion_ranking.copy()
+        comp_df["coef_l2"] = [float(coef_l2.get(col, 0.0)) for col in comp_df["atributo"]]
+        comp_df["abs_coef_l2"] = comp_df["coef_l2"].abs()
+        mda_sum = max(float(comp_df["queda_auc"].clip(lower=0).sum()), 1e-12)
+        coef_sum = max(float(comp_df["abs_coef_l2"].sum()), 1e-12)
+        comp_df["mda_pct"] = (comp_df["queda_auc"].clip(lower=0) / mda_sum) * 100.0
+        comp_df["coef_pct"] = (comp_df["abs_coef_l2"] / coef_sum) * 100.0
+        comp_df["label"] = [ATTRIBUTE_LABELS.get(c, c) for c in comp_df["atributo"]]
+        comp_df.to_csv(reports_dir / "05_linear_coefs_vs_mda.csv", index=False)
+
+        fig, ax = plt.subplots(figsize=(9.5, 5.2), dpi=150)
+        y_pos = np.arange(len(comp_df))
+        ax.barh(y_pos - 0.18, comp_df["mda_pct"], height=0.35, color="#e41a1c", label="MDA Campeão (% perda ROC-AUC)", alpha=0.88)
+        ax.barh(y_pos + 0.18, comp_df["coef_pct"], height=0.35, color="#2b5c8f", label="Peso Linear Padronizado |β| (%)", alpha=0.88)
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(comp_df["label"], fontsize=9.5)
+        ax.invert_yaxis()
+        ax.set_xlabel("Participação Relativa na Importância Total (%)")
+        ax.set_title("Contraste: Importância Não-Linear (MDA) vs. Magnitude dos Coeficientes Lineares (|β|)", fontsize=11, fontweight="bold")
+        ax.legend(loc="lower right", fontsize=9)
+        ax.grid(axis="x", linestyle="--", alpha=0.45)
+        fig.tight_layout()
+        fig.savefig(reports_dir / "05_linear_coefs_vs_mda.png", bbox_inches="tight")
+        plt.close(fig)
 
 
 def run_reliability_diagram(
@@ -285,22 +339,28 @@ def run_reliability_diagram(
     champion: str,
     reports_dir: Path = REPORTS_DIR,
 ) -> None:
-    """Gera o diagrama de calibração do vencedor e dos dois ensembles."""
+    """Gera o diagrama de calibração do vencedor, dos ensembles e da regressão logística."""
     names = {
         "random_forest": "Random Forest",
+        "xgboost": "XGBoost",
         "gradient_boosting": "LightGBM",
         "mlp": "Rede neural MLP",
-        "logistic_regression": "Regressão Logística",
+        "logistic_regression": "Regressão Logística (L2)",
+        "logistic_regression_l1": "Regressão Logística (L1)",
         "decision_tree": "Árvore CART",
     }
-    fig, ax = plt.subplots(figsize=(6.5, 5), dpi=150)
+    fig, ax = plt.subplots(figsize=(6.8, 5.2), dpi=150)
     ax.plot([0, 1], [0, 1], "k--", label="Calibração ideal")
     rows = []
-    for key in dict.fromkeys((champion, "random_forest", "gradient_boosting")):
+    keys_to_plot = [
+        k for k in dict.fromkeys((champion, "random_forest", "xgboost", "gradient_boosting", "logistic_regression"))
+        if k in best_models
+    ]
+    for key in keys_to_plot:
         probabilities = best_models[key].predict_proba(X_test)[:, 1]
         observed, predicted = calibration_curve(y_test, probabilities, n_bins=10)
         bins = np.searchsorted(np.linspace(0, 1, 11)[1:-1], probabilities)
-        counts = np.bincount(bins)
+        counts = np.bincount(bins, minlength=10)
         rows.append(pd.DataFrame({
             "modelo": names[key], "prevista": predicted, "observada": observed,
             "n": counts[counts > 0],
@@ -309,8 +369,10 @@ def run_reliability_diagram(
 
     ax.set_xlabel("Probabilidade média prevista")
     ax.set_ylabel("Frequência observada")
-    ax.legend(loc="lower right")
+    ax.set_title("Diagrama de Confiabilidade — Conjunto de Teste", fontsize=11, fontweight="bold")
+    ax.legend(loc="lower right", fontsize=8.5)
+    ax.grid(True, linestyle="--", alpha=0.45)
     fig.tight_layout()
-    fig.savefig(reports_dir / "05_reliability_diagram.png")
+    fig.savefig(reports_dir / "05_reliability_diagram.png", bbox_inches="tight")
     plt.close(fig)
     pd.concat(rows).to_csv(reports_dir / "05_reliability_diagram.csv", index=False)
